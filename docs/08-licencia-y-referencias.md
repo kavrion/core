@@ -21,5 +21,6 @@ Doble licencia: GPL-3.0-or-later o comercial Kavrion - X - Xscriptor. Copyright 
 
 ## Workspace
 
-This repository is part of the Kavrion kernel workspace. Cross-repo crates use
-sibling path dependencies (`../kernel-*`); check out the full workspace to build.
+This repository (`repos/core`, package `kernel-core`) is part of the Kavrion
+kernel workspace. Cross-repo crates use sibling path dependencies (`../abi`,
+`../boot`, ...); check out the full workspace to build.

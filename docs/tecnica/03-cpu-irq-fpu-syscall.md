@@ -161,9 +161,10 @@ dos instantes. Las conversiones saturan a `u64::MAX` nanosegundos.
 `pe` parsea solo lo necesario de PE/COFF (`PeHeaders`, secciones, flags
 `IMAGE_SCN_MEM_*`) para que `kernel` mapee `.text` RX y `.data/.bss` RW al
 activar sus page tables; no es un loader. `console` define el trait `Console` y
-`NullConsole`, y `error` define `KernelError`, `KernelResult` y el mapeo a
-`errno` de Linux. Los tres son API estable para el resto del kernel y no
-dependen de hardware concreto. La consola gráfica F4.0 no toca el framebuffer
+`NullConsole`, y `error` reexporta `KernelError`/`KernelResult` como alias
+neutrales de `KvError`/`KvResult` de `kavrion-abi`, sin mapeo a `errno` de
+Linux (esa traducción vive en la capa opcional `abi-linux`). Los tres son API
+estable para el resto del kernel y no dependen de hardware concreto. La consola gráfica F4.0 no toca el framebuffer
 directamente: consume `fb::FbMem` (ver
 [02-paging-frames-dma.md](02-paging-frames-dma.md) §5), que es el único punto
 con `unsafe` de framebuffer.
@@ -241,14 +242,19 @@ de una tarea interrumpida por el timer sin perder `rcx`/`r11`.
 - `set_handler`: handler registrado en `AtomicUsize` con `store(Release)`; sin
   handler se devuelve `-ENOSYS`.
 - `init`: área per-CPU (`user_rsp`, `kernel_rsp`), pila estática de 16 KiB
-  alineada a 16 y, en bare metal, `EFER.SCE`, `STAR`, `LSTAR`, `FMASK`,
+  alineada a 16 y, en bare metal, `EFER.SCE`, `STAR`, `LSTAR`, `FMASK` (del
+  `SyscallEntryLayout` activo),
   `GS_BASE = 0` y `KERNEL_GS_BASE = &área`. `STAR` usa
   `(0x10 << 48) | (0x08 << 32)`; la mitad baja es la que usa `syscall` para
-  entrar al kernel. `FMASK = 0x257fd5` (TF, IF, DF, IOPL, NT, RF, AC e ID).
+  entrar al kernel. `FMASK` y los registros de número/argumentos/resultado son
+  política configurable (`SyscallEntryLayout`; default neutral
+  `NEUTRAL_FMASK`, y cada personalidad puede instalar el suyo).
 - `entry_address`: dirección del stub, o 0 en host/test.
-- `dispatch_int80`: puente de compatibilidad para el fixture L0. Usa `rax` como
-  número y `rbx`/`rcx`/`rdx` como argumentos; si hay handler lo invoca y, si no,
-  mantiene las syscalls de consola originales.
+- `dispatch_int80`: puente mínimo neutral. Con `set_int80_hook` registrado
+  (`Int80Hook = fn(&mut InterruptFrame)`) invoca el hook y le cede el frame;
+  sin hook escribe `KernelError::NotSupported.as_status()` en el registro de
+  resultado del layout activo. No hay constantes, consola ni lógica de
+  personalidad en este crate.
 
 `arch::init_syscall()` y `arch::set_syscall_handler()` son los wrappers
 públicos. La inicialización de MSR debe ocurrir después de instalar GDT/TSS,
@@ -284,19 +290,20 @@ APIs seguras para que `kernel` no use `unsafe`:
   no cambiar la pila con una syscall en vuelo.
 - `child_stack_top(index)` y `CHILD_STACK_*`: pool estático temprano de 31
   pilas de 16 KiB para los procesos hijos (slots 1..=31; el slot 0 usa la pila
-  estática de syscall). `CHILD_STACK_PROCESS_LIMIT = 256` documenta el límite de
-  slots del scheduler y debe coincidir con `MAX_PROCESSES` de `kernel`; el pool
-  estático sigue siendo fijo (496 KiB) y `child_stack_top` devuelve `None` para
-  índices `>= CHILD_STACK_COUNT`. El frame ya no se copia allí; la pila solo se
-  usa en la próxima entrada al kernel de esa tarea. El scheduler real de
-  `kernel` mantiene pilas de 128 KiB en el heap asignadas perezosamente para
-  los 256 slots y deja este pool como respaldo de la entrada temprana.
+  estática de syscall). `CHILD_STACK_PROCESS_LIMIT = 256` limita el pool
+  temprano fijo; el scheduler de `kernel-services` usa `MAX_PROCESSES = 2048`.
+  El pool estático sigue siendo fijo (496 KiB) y `child_stack_top` devuelve
+  `None` para índices `>= CHILD_STACK_COUNT`. El frame ya no se copia allí; la
+  pila solo se usa en la próxima entrada al kernel de esa tarea. El scheduler
+  real de `kernel-services` mantiene pilas de 128 KiB en el heap asignadas
+  perezosamente para los 2048 slots y deja este pool como respaldo de la
+  entrada temprana.
 
 `dispatch_int80` no ejecuta el hook: el retorno por `iretq` no cambia.
 
 ### Interrupciones (IF) y auditoría del entry
 
-`FMASK = 0x257fd5` limpia IF (además de TF, DF, IOPL, NT, RF, AC e ID) en cada
+El `FMASK` activo limpia IF (además de TF, DF, IOPL, NT, RF, AC e ID) en cada
 `syscall`; el stub no ejecuta `sti` en ningún punto. Todo el dispatcher, el
 handler y el hook de salida corren con IF=0, y el único cambio a IF=1 ocurre
 en el retorno a ring 3 (`iretq` carga RFLAGS de usuario) o en caminos

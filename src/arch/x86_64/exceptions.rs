@@ -118,17 +118,20 @@ impl InterruptFrame {
         }
     }
 
-    /// Syscall number (`rax`).
+    /// Default-layout syscall number slot (`rax`).
+    ///
+    /// Syscall entry uses the configurable
+    /// [`super::syscall::SyscallEntryLayout`] instead of assuming this alias.
     pub const fn number(&self) -> u64 {
         self.rax
     }
 
-    /// Argument registers in Linux order: rdi, rsi, rdx, r10, r8, r9.
+    /// Default-layout argument slots: `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
     pub const fn args(&self) -> [u64; 6] {
         [self.rdi, self.rsi, self.rdx, self.r10, self.r8, self.r9]
     }
 
-    /// Store the signed syscall result in `rax`.
+    /// Store the signed result in the default result slot (`rax`).
     pub fn set_result(&mut self, result: i64) {
         self.rax = result as u64;
     }
@@ -273,9 +276,23 @@ isr_common:
     mov rcx, [rsp + 144]
     test cl, 3
     jz 1f
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 6f
+    xor edx, edx
+    xsave [rip + fpu_user_scratch]
+    jmp 2f
+6:
     fxsave [rip + fpu_user_scratch]
     jmp 2f
 1:
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 7f
+    xor edx, edx
+    xsave [rip + fpu_kernel_scratch]
+    jmp 2f
+7:
     fxsave [rip + fpu_kernel_scratch]
 2:
 
@@ -297,9 +314,23 @@ isr_common:
     je 4f
     jmp 5f
 3:
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 8f
+    xor edx, edx
+    xrstor [rip + fpu_kernel_scratch]
+    jmp 5f
+8:
     fxrstor [rip + fpu_kernel_scratch]
     jmp 5f
 4:
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 9f
+    xor edx, edx
+    xrstor [rip + fpu_user_scratch]
+    jmp 5f
+9:
     fxrstor [rip + fpu_user_scratch]
 5:
     pop r15
@@ -447,14 +478,14 @@ pub unsafe extern "sysv64" fn exception_dispatch(
             let cs = unsafe { core::ptr::addr_of!((*frame).cs).read() };
             if cs & 3 == 3 {
                 // SAFETY: a ring-3 `int 0x80` has the full 22-word frame and
-                // `dispatch_int80` only touches the saved GPR slots.
+                // `dispatch_int80` only updates saved GPR slots.
                 super::syscall::dispatch_int80(unsafe { &mut *frame });
             }
             frame
         }
         _ => {
             // Synchronous faults taken in ring 3 (#GP, #UD, #BP, #DE, ...)
-            // are process signals on Linux, not kernel halts.
+            // are delivered to the process as signals, not kernel halts.
             let cs = unsafe { core::ptr::addr_of!((*frame).cs).read() };
             if cs & 3 == 3 {
                 let address = USER_EXCEPTION_HOOK.load(Ordering::Acquire);

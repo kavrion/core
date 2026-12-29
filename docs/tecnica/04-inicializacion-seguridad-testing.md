@@ -26,9 +26,12 @@ Volver al [índice](../tecnica.md).
 
 ## 2. Seguridad
 
-- W^X obligatorio en mapeos de kernel/supervisor: `PageFlags::is_wx()` se
-  comprueba en `map`; los mapeos `USER` pueden ser W+X para la ABI Linux y la
-  política de anónimo privado vive en el VMA de `kernel`.
+- W^X decidido por `policy::WriteExecutePolicy`: `PageFlags::is_wx()` se
+  comprueba en `map`, `map_huge`, rangos físicos y `protect_user_range`. El
+  perfil nativo instala `Strict` (rechaza todo W+X); el adaptador de
+  compatibilidad puede instalar `AllowUser` (solo hojas `USER`) y su capa VMA
+  limita el W+X a anónimo privado. La librería conserva `AllowUser` como
+  default hasta que el kernel instala la política del perfil.
 - `SOFTWARE_SHARED` es la única marca que impide liberar un frame de usuario;
   el dueño es el page cache del kernel y el pin se contabiliza fuera de este
   crate. `protect` no debe perder el bit 9.
@@ -56,16 +59,26 @@ Volver al [índice](../tecnica.md).
 
 ## 3. Testing
 
-- **209 tests de host en este crate**: tipos, flags, page tables con mocks,
+- **230 tests de host en `src/` + 5 tests de arquitectura** en
+  `repos/core/tests/architecture.rs`: tipos, flags, page tables con mocks,
   frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, reloj
   monótono (conversiones de ciclos, saturación, frecuencia, wrap y muestras TSC
   puras), frame de interrupción, syscall entry, address spaces, ownership de
   páginas compartidas, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 y
-  fuzzing determinista de KMA sin ejecutar instrucciones privilegiadas.
-  `user_space` aporta 19, `paging` 21, `syscall` 16, `fb` 12, `mmio` 8, `kma`
-  41 y `time`/`clock`/`timer` 11 entre los tres. El fuzzing de KMA vive en
-  `repos/kernel-libs/kma/tests/mutations.rs` y `src/kma/tests/fuzz.rs`.
-- Smokes de guest en QEMU/OVMF (`kernel-tests`) para `hlt`/`cli`/CR3, timer,
+  fuzzing determinista de KMA sin ejecutar instrucciones privilegiadas. Los
+  tests de arquitectura (5) verifican el grafo sobre los 7 servicios (incluido
+  `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con
+  `kernel-core`, prohibición de `kernel-abi`/`abi-linux`/`abi-native` en los 7
+  servicios, `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/
+  `kernel-services`, la dep `abi-linux` de `kernel` es `optional = true`,
+  `default` contiene `abi-native` y no `abi-linux`, la feature `abi-linux`
+  activa `dep:abi-linux`, y ausencia de tokens
+  `kernel_abi`/`abi_linux`/`abi_native` en fuentes de servicio. El reparto por
+  módulo del corte anterior (orientativo) es: `user_space` 19, `paging` 21,
+  `syscall` 18, `fb` 12, `mmio` 8, `kma` 41 y `time`/`clock`/`timer` 11 entre
+  los tres. El fuzzing de KMA vive en
+  `repos/libs/kma/tests/mutations.rs` y `src/kma/tests/fuzz.rs`.
+- Smokes de guest en QEMU/OVMF (`repos/tests`) para `hlt`/`cli`/CR3, timer,
   preempción, FPU, señales, `mmap` file-backed con pins compartidos, job
   control, PTY y KMA-M0 (`kma-smoke.py`). Este repo no ejecuta QEMU.
 - El fuzzing determinista de host del parser/cargador KMA ya existe; el fuzzing
@@ -82,7 +95,8 @@ Volver al [índice](../tecnica.md).
 3. Higher-half, KASLR, SMEP/SMAP y detección real de CPUID.
 4. Per-CPU y SMP: sustituir el estado global de syscall/APIC por área por CPU,
    añadir IPIs y TLB shootdown.
-5. KMA-M3: `KmaManager` ya está integrado en `kernel/src/kma.rs`; falta
+5. KMA-M3: `KmaManager` ya está integrado en `repos/services/src/kma.rs`
+   (reexportado por `kernel`); falta
    exponer `KmaStats`/`write_log` por `/proc` o sysfs, añadir quiescencia SMP
    real con épocas/TLB shootdown y validar carga/descarga en hardware; el
    fuzzing con cobertura queda para CI.

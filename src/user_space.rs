@@ -23,8 +23,6 @@
 
 use alloc::vec::Vec;
 
-use kernel_abi::Errno;
-
 use crate::arch::x86_64::USER_TOP;
 use crate::arch::x86_64::syscall::{USER_BASE, USER_LIMIT};
 use crate::error::{KernelError, KernelResult};
@@ -78,6 +76,9 @@ const LOW_LAST_PD: usize = pd_index(USER_LIMIT - 1);
 const HIGH_FIRST_PD: usize = pd_index(USER_HIGH_BASE);
 const HIGH_LAST_PD: usize = pd_index(USER_HIGH_LIMIT - 1);
 
+mod fresh;
+pub use fresh::fresh_user_space;
+
 /// The user region that fully contains `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UserRegion {
@@ -117,20 +118,38 @@ pub fn validate_user_range<M: PageTableMemory>(
 
     let mut page = ptr & !PAGE_MASK;
     let last = (end - 1) & !PAGE_MASK;
-    loop {
-        let leaf = walk_leaf(memory, root, page).map_err(|_| efault())?;
-        if !leaf.is_user() || leaf.address().get() == 0 {
+    while page <= last {
+        // Validate all leaves sharing this page table in one pass. Walking
+        // the upper levels once per 2 MiB instead of once per 4 KiB page
+        // keeps bulk read/write validation cheap.
+        let (pt, first_index, leaf) = leaf_slot(memory, root, page).map_err(|_| efault())?;
+        if !leaf_valid(leaf, access) {
             return Err(efault());
         }
-        if access == UserAccess::Write && !leaf.is_writable() {
-            return Err(efault());
+        let pages_left = ((last - page) >> 12) + 1;
+        let max_in_pt = (512 - first_index) as u64;
+        let count = pages_left.min(max_in_pt);
+        let entries = &memory.table(pt).entries;
+        let mut offset = 1usize;
+        while (offset as u64) < count {
+            let entry = entries
+                .get(first_index + offset)
+                .copied()
+                .ok_or_else(efault)?;
+            if !leaf_valid(entry, access) {
+                return Err(efault());
+            }
+            offset += 1;
         }
-        if page == last {
-            break;
-        }
-        page = page.checked_add(PAGE_BYTES).ok_or_else(efault)?;
+        page = page.checked_add(count * PAGE_BYTES).ok_or_else(efault)?;
     }
     Ok(())
+}
+
+fn leaf_valid(entry: PageTableEntry, access: UserAccess) -> bool {
+    entry.is_user()
+        && entry.address().get() != 0
+        && (access != UserAccess::Write || entry.is_writable())
 }
 
 /// Copy `data` into a validated writable user range of `root`.
@@ -290,12 +309,13 @@ where
 /// Change the permissions of a mapped user range.
 ///
 /// `start` and `end` must be 4 KiB aligned, non-empty and fully inside one
-/// user region. `flags` must include [`PageFlags::USER`]. User mappings may
-/// be writable and executable at the same time to match the Linux ABI
-/// (libffi/ctypes/JITs); the `kernel` crate's VMA policy restricts W+X to
-/// anonymous private mappings and rejects kernel W^X in the page builder.
-/// Every page must already have a present `USER` leaf; holes, supervisor
-/// leaves and huge pages are rejected. The physical address is preserved.
+/// user region. `flags` must include [`PageFlags::USER`]. Write+execute
+/// protection is validated by the active memory policy
+/// ([`crate::policy::check_write_execute`]): the native profile rejects it,
+/// while a compatibility adapter may relax user leaves and enforce finer
+/// object-level rules in its mapping layer. Every page must already have a
+/// present `USER` leaf; holes, supervisor leaves and huge pages are rejected.
+/// The physical address is preserved.
 /// `PageFlags::USER` alone is `PROT_NONE`: the leaf stays present (so its
 /// frame remains owned) but loses `USER`, `WRITABLE` and gains `NO_EXECUTE`.
 /// No frames are allocated or freed.
@@ -311,6 +331,7 @@ pub fn protect_user_range<M: PageTableMemory>(
     if !flags.contains(PageFlags::USER) {
         return Err(KernelError::InvalidArgument);
     }
+    crate::policy::check_write_execute(flags)?;
 
     // The high region only ever contains user mappings, so a present
     // supervisor leaf there is a PROT_NONE page that must be restorable. The
@@ -744,7 +765,7 @@ fn check_frame(frame: Frame) -> KernelResult<()> {
 }
 
 fn efault() -> KernelError {
-    KernelError::Abi(Errno::EFAULT)
+    KernelError::Fault
 }
 
 const fn pml4_index(addr: u64) -> usize {

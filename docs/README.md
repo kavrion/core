@@ -1,17 +1,22 @@
-# kernel-core — documentación
+# kernel-core — documentación (repos/core)
 
-`docs/` es el portal de navegación del TCB de Kavrion. `kernel-core` encapsula
-la parte peligrosa del kernel —MMU, interrupciones, DMA, FPU, CPU,
-sincronización y cambio de contexto— para que `kernel` y los servicios se
-escriban en Rust seguro. Esta carpeta no implementa nada: ordena qué documento
-explica cada mecanismo, qué archivo lo contiene y qué test lo fija.
+`docs/` es el portal de navegación del TCB de Kavrion. `kernel-core`
+(repositorio `repos/core`, package `kernel-core`) encapsula la parte peligrosa
+del kernel —MMU, interrupciones, DMA, FPU, CPU, sincronización y cambio de
+contexto— para que `kernel` y los servicios se escriban en Rust seguro. Depende
+de `kavrion-abi` (`repos/abi`) y `kernel-boot`, no de `kernel-abi`, `abi-linux`
+ni `abi-native`; su error neutral es `KvError` reexportado como
+`KernelError`/`KernelResult`, sin `errno` Linux. Esta carpeta no implementa
+nada: ordena qué documento explica cada mecanismo, qué archivo lo contiene y
+qué test lo fija.
 
 La documentación se organiza en cuatro niveles: este portal (`README.md`), el
 índice técnico (`tecnica.md`), el detalle por dominio (`tecnica/01-...md` a
 `tecnica/04-...md`, `tecnica/05-kma-m0.md` y `tecnica/06-kma-m3.md`) y
 `estructura.md` (árbol, frontera de confianza y dónde añadir código). Los tests
 de host viven en `src/` (incluidos `src/user_space/tests.rs` y
-`src/kma/tests/`); los smokes de hardware viven en `kernel-tests`.
+`src/kma/tests/`) y en `tests/architecture.rs` (5 tests de grafo/frontera ABI);
+los smokes de hardware viven en `repos/tests`.
 
 | Nivel | Documento | Rol |
 |---|---|---|
@@ -30,7 +35,7 @@ de host viven en `src/` (incluidos `src/user_space/tests.rs` y
 | Añadir un módulo o mover código | `estructura.md` §4 | Checklist de `estructura.md` §4 |
 | Ver qué tests ejecutar | `estructura.md` §5 | Este documento, sección de tests |
 | Saber qué falta o qué es deuda | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Este documento, sección de límites |
-| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma/loader.rs`](../src/kma/loader.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../../../repos/kernel-libs/kma`](../../../repos/kernel-libs/kma); `kma::tests`, `kma-smoke.py` |
+| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma/loader.rs`](../src/kma/loader.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../../../repos/libs/kma`](../../../repos/libs/kma); `kma::tests`, `kma-smoke.py` |
 | Descargar módulos, cuotas, stats/eventos o fuzzing KMA-M3 | [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md) | [`../src/kma/manager.rs`](../src/kma/manager.rs), [`../src/kma/registry.rs`](../src/kma/registry.rs), [`../src/kma/tests/`](../src/kma/tests/) | Tests `kma::tests::{manager,quotas,telemetry,registry,fuzz}` |
 
 Regla de lectura: `docs/README.md` orienta; `tecnica.md` indexa; los documentos
@@ -52,9 +57,10 @@ límites de tamaño. No copies aquí firmas completas ni el árbol de archivos.
 | [`estructura.md`](estructura.md) | Árbol de `src/`, responsabilidad por archivo, mapa de dependencias, TCB crítico, dónde añadir código/tests y límites. | Antes de crear o mover módulos, o para localizar código. | Implementador e integrador. | §1 Vista, §4 Dónde añadir, §5 Tests, §8 Notas |
 | [`../LICENSE`](../LICENSE) y [`../NOTICE`](../NOTICE) | Licencia dual GPL-3.0-or-later/comercial y atribución. | Distribución y cabeceras de archivos. | Integrador. | Texto legal |
 
-No hay `tests/`, `benches/`, `examples/` ni `scripts/` en el repo. La suite de
-host se ejecuta con `cargo test -p kernel-core`; los smokes que ejecutan
-hardware están fuera.
+No hay `benches/`, `examples/` ni `scripts/` en el repo; `tests/` contiene solo
+`architecture.rs` (frontera ABI y grafo de dependencias). La suite de host se
+ejecuta con `cargo test -p kernel-core`; los smokes que ejecutan hardware están
+fuera.
 
 ## Páginas del README raíz
 
@@ -80,7 +86,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | ¿Cómo se construyen las page tables y se activa un root? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §paging | [`../src/paging.rs`](../src/paging.rs), [`../src/cpu.rs`](../src/cpu.rs) | Tests de `paging` (21) |
 | ¿Cómo se clona, limpia y destruye un address space? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §paging/user_space | [`../src/user_space.rs`](../src/user_space.rs) | [`../src/user_space/tests.rs`](../src/user_space/tests.rs) (19) |
 | ¿Cómo se valida un puntero de usuario antes de copiar? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §paging (user_space) | [`../src/user_space.rs`](../src/user_space.rs) (`validate_user_range`, `write_user_bytes`) | Tests de `user_space` |
-| ¿Cómo se convierte un page fault de ring 3 en `SIGSEGV`? | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) §exceptions | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs), `kernel/src/process` | `high-smoke.py`, `signal-smoke.py` |
+| ¿Cómo se convierte un page fault de ring 3 en `SIGSEGV`? | [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md) §exceptions | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs), `repos/services/src/process` | `high-smoke.py`, `signal-smoke.py` |
 | ¿Cómo se reserva memoria física contigua para un driver? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §frame/dma | [`../src/frame.rs`](../src/frame.rs), [`../src/dma.rs`](../src/dma.rs) | Tests de `frame` (12) y `dma` (4) |
 | ¿Cómo se accede a registros MMIO de forma segura? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §mmio | [`../src/mmio.rs`](../src/mmio.rs) (`MmioRegion`, `MmioMapper`) | Tests de `mmio` (8) |
 | ¿Cómo accede la consola al framebuffer sin `unsafe`? | [`tecnica/02-paging-frames-dma.md`](tecnica/02-paging-frames-dma.md) §fb | [`../src/fb.rs`](../src/fb.rs) | Tests de `fb` (12) |
@@ -102,7 +108,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | Fachada de arquitectura | [`../src/arch.rs`](../src/arch.rs) | `early_init`/`init`, entrada de syscall, hooks, timer, reloj monótono e interrupciones. | `early_init`, `init`, `init_syscall`, `set_syscall_handler`, `set_syscall_exit_hook`, `set_timer_hook`, `init_timer`, `wait_ticks`, `init_clock`, `monotonic_duration`, `monotonic_nanos` | 0 |
 | x86_64 base | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs), `gdt.rs`, `tss.rs`, `idt.rs` | GDT/TSS/IDT, selectores, `RSP0`, IST1 y orden de init. | `GdtTable`, `IdtTable`, `Tss`, `set_rsp0`, `set_ist1`, `init`, constantes de selectores | 15 (mod 2, GDT 5, TSS 3, IDT 5) |
 | Excepciones | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs) | Stubs 0..=31, frame de 22 `u64`, dispatcher y hook de page fault. | `InterruptFrame`, `exception_name`, `has_error_code`, `set_page_fault_hook` | 4 |
-| Syscall entry | [`../src/arch/x86_64/syscall.rs`](../src/arch/x86_64/syscall.rs) | `syscall`/`iretq`, `int 0x80`, MSRs, área GS, pilas y helpers de frame. | `SyscallHandler`, `SyscallExitHook`, `SyscallFrame`, `init`, `set_handler`, `set_exit_hook`, `read_frame`, `write_frame`, `reset_frame_for_exec` | 16 |
+| Syscall entry | [`../src/arch/x86_64/syscall.rs`](../src/arch/x86_64/syscall.rs) | `syscall`/`iretq`, `int 0x80` con hook neutral (`Int80Hook`, fallback `NotSupported.as_status()`), MSRs, área GS, pilas y helpers de frame. | `SyscallHandler`, `SyscallExitHook`, `Int80Hook`, `SyscallFrame`, `init`, `set_handler`, `set_exit_hook`, `set_int80_hook`, `clear_int80_hook`, `read_frame`, `write_frame`, `reset_frame_for_exec` | 18 |
 | Timer y APIC | [`../src/arch/x86_64/timer.rs`](../src/arch/x86_64/timer.rs), `apic.rs` | LAPIC periódico, vector 32, EOI, tick, `TimerHook`, IPIs (ICR/ESR) y monotónico con fallback nominal. | `init`, `ticks`, `wait_ticks`, `set_timer_hook`, `monotonic_nanos`, `monotonic_duration`, `LocalApic` | 4 |
 | Reloj monótono TSC | [`../src/arch/x86_64/clock.rs`](../src/arch/x86_64/clock.rs) | Calibración TSC con PIT canal 2 (IF=0), frecuencia validada 1 MHz..100 GHz y conversión de ciclos con wrap. | `read_tsc`, `frequency_from_samples`, `init`, `frequency_hz`, `is_calibrated`, `elapsed_nanos`, `elapsed_duration`, `ClockError` | 3 |
 | Parking SMP | [`../src/arch/x86_64/smp/mod.rs`](../src/arch/x86_64/smp/mod.rs), [`trampoline.rs`](../src/arch/x86_64/smp/trampoline.rs) | Trampoline real-mode/protected/long con accesos de 16 bits relativos al segmento CS en la etapa real (páginas bajas por encima de 64 KiB incluidas), stacks y `INIT`-`SIPI`-`SIPI`; `ap_entry` carga GDT/IDT y halta. | `LowTrampolinePages`, `install`, `make_low_page_executable`, `start_ap`, `filter_ap_ids`, `wait_parked`, `parked_count`, `MAX_APS` | 13 |
@@ -119,12 +125,15 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | MMIO | [`../src/mmio.rs`](../src/mmio.rs) | Ventanas MMIO validadas, claim físico único, acceso volátil y seam `MmioMapper`. | `MmioRegion` (`map`, `map_with_flags`, `read_*`, `write_*`, `read_slice`, `write_slice`), `MmioAccess`, `MmioMapper`, `MAX_MMIO_CLAIMS` | 8 |
 | Sincronización | [`../src/sync.rs`](../src/sync.rs) | `SpinLock` y `Once`. | `SpinLock`, `SpinLockGuard`, `Once` | 3 |
 | Task/time | [`../src/task.rs`](../src/task.rs), [`../src/time.rs`](../src/time.rs) | Vocabulario de tareas, contexto, scheduler, duración, instante y conversiones de ciclos/frecuencia con wrap. | `TaskId`, `ThreadId`, `TaskState`, `Context`, `Task`, `Scheduler`; `Duration`, `Instant`, `ClockSource`, `Timer`, `cycles_to_duration`, `cycles_to_nanos`, `elapsed_cycles`, `frequency_from_cycles`, `ExtendedCounter` | 7 |
-| Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula, error interno y mapeo a `errno`. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
+| Console/error | [`../src/console.rs`](../src/console.rs), [`../src/error.rs`](../src/error.rs) | Trait de consola, consola nula y error neutral (`KernelError`/`KernelResult` como alias de `KvError`/`KvResult`), sin `errno` Linux. | `Console`, `NullConsole`, `KernelError`, `KernelResult` | 2 |
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
-| KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. Cableado en `kernel/src/kma.rs`; SMP real y exposición por `/proc`/sysfs pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
+| KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. Cableado en `repos/services/src/kma.rs` (reexportado por `kernel`); SMP real y exposición por `/proc`/sysfs pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
 
-Total: **209 tests de host**. La tabla resume responsabilidades; el detalle de
-firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
+Total: **230 tests de host en `src/` + 5 tests de arquitectura** en
+`repos/core/tests/architecture.rs`. Los conteos por fila de la tabla son del
+corte anterior (orientativos); el total vigente lo imprime
+`cargo test -p kernel-core --offline`. La tabla resume responsabilidades; el
+detalle de firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
 `tecnica/03-cpu-irq-fpu-syscall.md`, `tecnica/05-kma-m0.md` y
 `tecnica/06-kma-m3.md` (índice en `tecnica.md`).
 
@@ -153,9 +162,10 @@ firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
   dirección física cero. `write_user_bytes` es la variante con root explícito
   para rutas de finalización.
 - `protect_user_range` conserva la dirección física y el marcador
-  `SOFTWARE_SHARED`, rechaza W^X en mapeos de kernel/supervisor (los mapeos
-  `USER` admiten W+X para la ABI Linux y el VMA de `kernel` lo limita a anónimo
-  privado) y permite `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
+  `SOFTWARE_SHARED`, valida W+X con `policy::WriteExecutePolicy` (el perfil
+  nativo usa `Strict` y el adaptador de compatibilidad puede relajar solo
+  hojas `USER`; el VMA de `kernel` limita el W+X a anónimo privado) y permite
+  `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
   liberarlas y es idempotente.
 - `BitmapFrameAllocator` solo marca como libres las regiones `Conventional` al
   inicializar, reserva el primer MiB y mantiene contadores de asignación,
@@ -173,8 +183,11 @@ firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
   firmware/kernel. `kernel` y `kernel-gfx` no deben reconstruir un puntero
   desde `FramebufferInfo::base`.
 - Los hooks (`set_syscall_exit_hook`, `set_timer_hook`,
-  `set_page_fault_hook`) son mecanismo; la política de scheduler, entrega de
-  señales y reaping vive en `kernel`.
+  `set_page_fault_hook`, `set_int80_hook`) son mecanismo; la política de
+  scheduler, entrega de señales y reaping vive en `kernel`. `int 0x80` no
+  conserva constantes, consola ni lógica de personalidad: el hook de
+  personalidad recibe el frame y, sin hook, el registro de resultado del
+  `SyscallEntryLayout` activo recibe `KernelError::NotSupported.as_status()`.
 
 Ejemplo de uso de dos contratos del TCB:
 
@@ -203,11 +216,12 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (209) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
+| Host (230) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
+| Arquitectura (5) | Grafo de manifiestos sobre los 7 servicios (incluido `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con `kernel-core`, capas ABI sin dependencias hacia fuera, ausencia de `kernel-abi`/`abi-linux`/`abi-native` en los 7 servicios y de tokens `kernel_abi`/`abi_linux`/`abi_native` en sus fuentes; `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/`kernel-services`; la dep `abi-linux` de `kernel` es `optional = true`, `default` contiene `abi-native` y no `abi-linux`, y la feature `abi-linux` activa `dep:abi-linux`; manifiestos únicos y listados en el workspace. | `cargo test -p kernel-core --offline` (incluye `tests/architecture.rs`) |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 
-Reparto orientativo: `paging` 21, `user_space` 19, `syscall` 16, `frame` 12,
+Reparto orientativo: `paging` 21, `user_space` 19, `syscall` 18, `frame` 12,
 `fb` 12, `kma` 41, GDT/FPU/IDT 5 cada uno, excepciones/CPU/DMA 4 cada uno, y el
 resto de módulos entre 1 y 3. El total y el reparto se actualizan al cerrar
 cada bloque.
@@ -216,19 +230,19 @@ Los smokes de guest, desde la raíz del workspace y con la imagen generada antes
 con `cargo xtask image`:
 
 ```bash
-./repos/kernel-tests/qemu/boot-smoke.sh esp
-TIMEOUT=90 ./repos/kernel-tests/qemu/matrix-smoke.sh
-python3 repos/kernel-tests/qemu/preempt-smoke.py esp
-python3 repos/kernel-tests/qemu/fpu-smoke.py esp
-python3 repos/kernel-tests/qemu/signal-smoke.py esp
-python3 repos/kernel-tests/qemu/high-smoke.py esp
-python3 repos/kernel-tests/qemu/filemap-smoke.py esp
-python3 repos/kernel-tests/qemu/job-smoke.py esp
-python3 repos/kernel-tests/qemu/pthread-smoke.py esp
-python3 repos/kernel-tests/qemu/pty-smoke.py esp
-python3 repos/kernel-tests/qemu/ptyjob-smoke.py esp
-python3 repos/kernel-tests/qemu/ext4-smoke.py esp
-python3 repos/kernel-tests/qemu/overlay-smoke.py esp
+./repos/tests/qemu/boot-smoke.sh esp
+TIMEOUT=90 ./repos/tests/qemu/matrix-smoke.sh
+python3 repos/tests/qemu/preempt-smoke.py esp
+python3 repos/tests/qemu/fpu-smoke.py esp
+python3 repos/tests/qemu/signal-smoke.py esp
+python3 repos/tests/qemu/high-smoke.py esp
+python3 repos/tests/qemu/filemap-smoke.py esp
+python3 repos/tests/qemu/job-smoke.py esp
+python3 repos/tests/qemu/pthread-smoke.py esp
+python3 repos/tests/qemu/pty-smoke.py esp
+python3 repos/tests/qemu/ptyjob-smoke.py esp
+python3 repos/tests/qemu/ext4-smoke.py esp
+python3 repos/tests/qemu/overlay-smoke.py esp
 ```
 
 Este repo no lanza QEMU. `boot-smoke` valida GDT/IDT/CR3/timer a través del
@@ -254,11 +268,12 @@ de PTY.
   responsabilidades.
 - KMA-M3 está implementado en `src/kma/` y probado en host con mocks de page
   tables/frames (slots de 1 GiB, teardown, cuotas, stats/eventos, rollback y
-  fuzzing determinista). `KmaManager` está cableado en `kernel/src/kma.rs`
-  para el arranque (fixtures demo/imports, `Busy`, descarga y rechazo del
-  manipulado); la quiescencia real por CPU/TLB shootdown, la ejecución con APs
-  y hardware real, la exposición por `/proc`/sysfs y el fuzzing con cobertura
-  quedan diferidos a la fase hardware/SMP.
+  fuzzing determinista). `KmaManager` está cableado en
+  `repos/services/src/kma.rs` (reexportado por `kernel`) para el arranque
+  (fixtures demo/imports, `Busy`, descarga y rechazo del manipulado); la
+  quiescencia real por CPU/TLB shootdown, la ejecución con APs y hardware real,
+  la exposición por `/proc`/sysfs y el fuzzing con cobertura quedan diferidos a
+  la fase hardware/SMP.
 - El acceso al framebuffer ya está encapsulado en `fb::FbMem`, pero la consola
   F4.0 (cursor, scroll, fuentes y salida de logs) y la migración del patrón de
   `kernel/src/init.rs` siguen pendientes. Cualquier acceso nuevo debe usar
@@ -270,9 +285,9 @@ de PTY.
   asignación DMA y el probe del dispositivo.
 - La entrada temprana usa una pila estática de 16 KiB para el slot 0 (PID 1) y
   un pool fijo de 31 pilas hijas de 16 KiB (`CHILD_STACK_COUNT = 31`,
-  `CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES = 256` de
-  `kernel`); el scheduler de `kernel` usa pilas de 128 KiB en el heap asignadas
-  perezosamente por slot (hasta 32 MiB) porque las estáticas desbordaban con
+  `CHILD_STACK_PROCESS_LIMIT = 256` para el pool temprano fijo; el scheduler de
+  `kernel-services` usa `MAX_PROCESSES = 2048` y pilas de 128 KiB en el heap
+  asignadas perezosamente por slot) porque las estáticas desbordaban con
   `fork` + busybox. No cambiar el contrato de `set_kernel_stack` con una
   syscall en vuelo.
 - `DmaBuffer` no libera frames; la contabilidad por proceso y los límites de
@@ -291,19 +306,19 @@ de PTY.
 
 Dentro del workspace, por nombre:
 
-- `kernel/docs/` (portal en `kernel/docs/README.md`): composición, scheduler, syscalls y política que consume
-  este TCB.
-- `kernel-fs/docs/README.md`, `kernel-net/docs/README.md` y
-  `kernel-drivers/docs/README.md`: servicios que usan `mem`, `sync`, `time` y
+- `repos/kernel/docs/README.md`: composición, scheduler, syscalls, personalidades
+  ABI y política que consume este TCB.
+- `repos/fs/docs/README.md`, `repos/net/docs/README.md` y
+  `repos/drivers/docs/README.md`: servicios que usan `mem`, `sync`, `time` y
   los wrappers de `arch`.
-- `kernel-tests/qemu/README.md`: smokes de arranque, timer/preempción, FPU,
+- `repos/tests/qemu/README.md`: smokes de arranque, timer/preempción, FPU,
   señales, address spaces, virtio, ext4 y overlay.
 - [`docs/estado-y-roadmap.md`](../../../docs/estado-y-roadmap.md),
   [`docs/estructura.md`](../../../docs/estructura.md) y
   [`docs/tecnica.md`](../../../docs/tecnica.md): estado del workspace,
   organización y criterios técnicos.
-- [`kernel-libs/kma/README.md`](../../kernel-libs/kma/README.md) y
-  [`kernel-libs/kma/docs/README.md`](../../kernel-libs/kma/docs/README.md):
+- [`kernel-libs/kma/README.md`](../../libs/kma/README.md) y
+  [`kernel-libs/kma/docs/README.md`](../../libs/kma/docs/README.md):
   formato y parser KMA consumidos por `kernel-core`.
 - [`kernel/docs/tecnica/03-memoria-y-page-cache.md`](../../kernel/docs/tecnica/03-memoria-y-page-cache.md):
   contexto de los subsistemas que más usan page tables por proceso, page cache
@@ -314,14 +329,16 @@ Dentro del workspace, por nombre:
 Reglas de dependencia:
 
 ```text
-kernel-core -> kernel-abi, kernel-boot, kma (repos/kernel-libs/kma)
-kernel, kernel-fs, kernel-net, kernel-drivers
-    -> kernel-core
-kernel-core -X-> kernel, kernel-fs, kernel-net, kernel-drivers, kernel-gfx
+kernel-core -> kavrion-abi, kernel-boot, kma (repos/libs/kma)
+kernel-core -X-> kernel, kernel-services, kernel-fs, kernel-net, kernel-drivers,
+                 kernel-gfx, kernel-abi, abi-linux, abi-native
 ```
 
-`kernel-core` no depende de servicios ni de crates externos. El grafo no tiene
-ciclos; los tipos x86 crudos no deben filtrarse a los servicios.
+`kernel-core` no depende de servicios ni de crates externos, y no usa `Errno`
+Linux: los errores del TCB son `KvError`/`KvResult` (alias
+`KernelError`/`KernelResult`) de `kavrion-abi`. El grafo no tiene ciclos; los
+tipos x86 crudos no deben filtrarse a los servicios. Los tests de
+`tests/architecture.rs` fijan este contrato.
 
 ## Cómo mantener este índice
 

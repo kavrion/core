@@ -6,8 +6,6 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use kernel_abi::Errno;
-
 use crate::mem::VirtAddr;
 use crate::paging::{ENTRY_COUNT, PageTable, PageTableBuilder};
 use crate::user_space::*;
@@ -280,6 +278,12 @@ pub(super) fn clone_root(store: &Mock, root: Frame) -> KernelResult<Frame> {
     clone_user_space(&mut memory, &mut frames, root)
 }
 
+pub(super) fn fresh_root(store: &Mock, root: Frame) -> KernelResult<Frame> {
+    let mut memory = store.clone();
+    let mut frames = store.clone();
+    fresh_user_space(&mut memory, &mut frames, root)
+}
+
 pub(super) fn clear_root(store: &Mock, root: Frame) -> KernelResult<()> {
     destroy_or_clear(store, root, false)
 }
@@ -315,7 +319,7 @@ pub(super) fn unmap(store: &Mock, root: Frame, start: u64, end: u64) -> KernelRe
 }
 
 pub(super) fn efast() -> KernelError {
-    KernelError::Abi(Errno::EFAULT)
+    KernelError::Fault
 }
 
 pub(super) fn assert_valid(store: &Mock, root: Frame, ptr: u64, len: u64, access: UserAccess) {

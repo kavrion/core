@@ -18,19 +18,42 @@ pub fn init() {
     x86_64::init();
 }
 
-/// Initialize the native x86_64 `syscall` entry with its `iretq` return path.
+/// Entry layout types re-exported for ABI policy adapters.
+pub use x86_64::syscall::{RegisterSlot, SyscallEntryLayout};
+
+/// Initialize the neutral `syscall` entry with its `iretq` return path.
 ///
 /// Prepares the per-CPU GS area and kernel stack, then programs `EFER.SCE`,
-/// `STAR`, `LSTAR`, `FMASK`, `GS_BASE` and `KERNEL_GS_BASE` on bare metal. Must
-/// run after the GDT and TSS are installed.
+/// `STAR`, `LSTAR`, `FMASK` (from the active [`SyscallEntryLayout`]),
+/// `GS_BASE` and `KERNEL_GS_BASE` on bare metal. Must run after the GDT and
+/// TSS are installed.
 pub fn init_syscall() {
     x86_64::syscall::init();
 }
 
-/// Register the handler used by the native syscall entry and the `int 0x80`
-/// compatibility bridge.
+/// Install the software syscall entry layout before user tasks run.
+pub fn set_syscall_entry_layout(layout: SyscallEntryLayout) {
+    x86_64::syscall::set_entry_layout(layout);
+}
+
+/// Active syscall entry layout.
+pub fn syscall_entry_layout() -> SyscallEntryLayout {
+    x86_64::syscall::entry_layout()
+}
+
+/// Register the handler used by the native syscall entry.
 pub fn set_syscall_handler(handler: x86_64::syscall::SyscallHandler) {
     x86_64::syscall::set_handler(handler);
+}
+
+/// Register the personality hook used by the `int 0x80` bridge.
+pub fn set_int80_hook(hook: x86_64::syscall::Int80Hook) {
+    x86_64::syscall::set_int80_hook(hook);
+}
+
+/// Clear the personality hook used by the `int 0x80` bridge.
+pub fn clear_int80_hook() {
+    x86_64::syscall::clear_int80_hook();
 }
 
 /// Register the hook invoked after the native syscall handler and before

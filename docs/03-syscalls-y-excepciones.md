@@ -2,20 +2,30 @@
 
 Detalle canónico: [`tecnica/03-cpu-irq-fpu-syscall.md`](tecnica/03-cpu-irq-fpu-syscall.md).
 
-La entrada nativa x86_64 usa `syscall` y retorna por `iretq` con la ABI Linux:
-número en `rax`, argumentos en `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` y
-resultado en `rax`. El stub construye el `InterruptFrame` canónico de 22 `u64`
-(ss, rsp, rflags, cs, rip, error, vector, GPR) y comparte con las excepciones el
-camino `pop...; add rsp, 16; iretq`. `arch::init_syscall()` prepara el área
-per-CPU accesible por `GS`, la pila estática de 16 KiB y los MSR (`EFER.SCE`,
-`STAR`, `LSTAR`, `FMASK`, `GS_BASE`, `KERNEL_GS_BASE`). El handler se registra
-con `arch::set_syscall_handler`.
+La entrada x86_64 usa `syscall` y retorna por `iretq`. El mecanismo construye el
+`InterruptFrame` canónico de 22 `u64` (ss, rsp, rflags, cs, rip, error, vector,
+GPR) y comparte con las excepciones el camino `pop...; add rsp, 16; iretq`.
+`arch::init_syscall()` prepara el área per-CPU accesible por `GS`, la pila
+estática de 16 KiB y los MSR (`EFER.SCE`, `STAR`, `LSTAR`, `FMASK`,
+`GS_BASE`, `KERNEL_GS_BASE`). El handler se registra con
+`arch::set_syscall_handler`.
+
+La convención de registros y el `FMASK` son política configurable:
+`SyscallEntryLayout` (`RegisterSlot` para número, seis argumentos y resultado,
+más `fmask`) con default neutral `SyscallEntryLayout::NEUTRAL` (número en
+`rax`, argumentos en `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, resultado en `rax`
+y `NEUTRAL_FMASK`). `arch::set_syscall_entry_layout` /
+`arch::syscall_entry_layout` instalan y consultan el layout; el perfil Linux
+instala el suyo desde `abi-linux::linux_entry` (misma selección de registros,
+su `FMASK` y hook `int 0x80` configurados en `abi-linux`) y el perfil nativo usa el neutral. El
+core no contiene constantes Linux ni asume el layout en el dispatcher.
 
 `InterruptFrame` expone `number()`, `args()`, `set_result()`, `user_rip()`,
 `user_rsp()`, `user_rflags()`, `is_user()` y `zeroed()`. `SyscallFrame` se
 mantiene como alias público durante la migración; `rcx`/`r11` ya son registros
 reales y RIP/RFLAGS viven en sus campos, lo que permite guardar el contexto de
-una tarea interrumpida por el timer.
+una tarea interrumpida por el timer. `set_frame_result` escribe el registro de
+resultado del layout activo.
 
 La entrada guarda el estado x87/SSE con `FXSAVE` en un scratch de usuario antes
 de llamar a Rust; `isr_common` hace lo mismo con la entrada ring 3 o con el
@@ -24,13 +34,17 @@ scratch de kernel en ring 0. El módulo `fpu` expone `FpuState` de 512 bytes y
 No hay XSAVE/AVX: `CR4.OSXSAVE` se limpia y AVX provoca `#UD`.
 
 La región alta de usuario vive en `0x10_0000_0000..+4 GiB` y se valida con
-page walk por PTE. La página de fault de ring 3 se entrega como `SIGSEGV` a
+page walk por PTE. La página de fault de ring 3 se entrega a la personalidad a
 través de `exceptions::set_page_fault_hook`; un fault de ring 0 sigue siendo
 diagnóstico y `halt`.
 
-La puerta `int 0x80` se conserva como compatibilidad para el fixture L0: usa
-el mismo handler con `rax`/`rbx`/`rcx`/`rdx` y, si no hay handler registrado,
-mantiene el comportamiento heredado de consola. También retorna por `iretq`.
+La puerta `int 0x80` se conserva como puente neutral sin lógica de
+personalidad: `set_int80_hook`/`clear_int80_hook` (`Int80Hook = fn(&mut
+InterruptFrame)`) delegan en la personalidad ABI; sin hook, escribe
+`KernelError::NotSupported.as_status()` en el registro de resultado del layout
+activo. La convención de argumentos i386/Linux compatible la registra
+`abi-linux::linux_entry` cuando el perfil Linux está activo. También retorna
+por `iretq`.
 
 ## Excepciones, timer y salida de syscall
 
@@ -64,11 +78,11 @@ Para que `kernel` no necesite `unsafe`, el módulo expone además:
   `kernel_stack_top()`, `child_stack_top(index)` y `CHILD_STACK_*`: tamaño del
   frame (176 bytes) y pilas de kernel (estática de 16 KiB para el slot 0 y pool
   fijo de 31 pilas hijas de 16 KiB para los slots 1..=31;
-  `CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES = 256` de
-  `kernel`). El frame ya no se copia a la pila hija; se guarda por valor en la
-  tabla de procesos. El scheduler de `kernel` da a los 256 slots pilas propias
-  de 128 KiB en el heap (asignadas bajo demanda) y usa este pool estático solo
-  como respaldo temprano.
+  `CHILD_STACK_PROCESS_LIMIT = 256` para el pool temprano fijo; el scheduler de
+  `kernel-services` usa `MAX_PROCESSES = 2048`). El frame ya no se copia a la
+  pila hija; se guarda por valor en la tabla de procesos. El scheduler de
+  `kernel-services` da a los 2048 slots pilas propias de 128 KiB en el heap
+  (asignadas bajo demanda) y usa este pool estático solo como respaldo temprano.
 
 `arch::set_syscall_exit_hook`, `arch::set_timer_hook`,
 `arch::syscall_stack_top` y `arch::set_kernel_stack` son los wrappers públicos.

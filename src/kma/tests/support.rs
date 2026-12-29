@@ -18,13 +18,11 @@ use crate::kma_image::*;
 use crate::mem::{Frame, PAGE_SIZE};
 use crate::paging::{FrameSource, PageTable, PageTableEntry, PageTableMemory};
 
-pub(crate) const DEMO: &[u8] = include_bytes!("../../../../kernel-libs/kma/fixtures/demo.kmod");
+pub(crate) const DEMO: &[u8] = include_bytes!("../../../../libs/kma/fixtures/demo.kmod");
 pub(crate) const DEMO_IMPORTS: &[u8] =
-    include_bytes!("../../../../kernel-libs/kma/fixtures/demo-imports.kmod");
-pub(crate) const DEMO_DEPS: &[u8] =
-    include_bytes!("../../../../kernel-libs/kma/fixtures/demo-deps.kmod");
-pub(crate) const DEMO_BAD: &[u8] =
-    include_bytes!("../../../../kernel-libs/kma/fixtures/demo-bad.kmod");
+    include_bytes!("../../../../libs/kma/fixtures/demo-imports.kmod");
+pub(crate) const DEMO_DEPS: &[u8] = include_bytes!("../../../../libs/kma/fixtures/demo-deps.kmod");
+pub(crate) const DEMO_BAD: &[u8] = include_bytes!("../../../../libs/kma/fixtures/demo-bad.kmod");
 
 const DEV_SEED: [u8; 32] = [0x4b; 32];
 const POISON: u64 = 0xdead_beef_dead_beef;

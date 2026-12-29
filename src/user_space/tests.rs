@@ -11,6 +11,7 @@ use crate::user_space::{
 };
 use alloc::collections::BTreeSet;
 
+mod fresh;
 mod support;
 use support::*;
 
@@ -349,11 +350,19 @@ fn protect_updates_permissions_and_rejects_invalid_ranges() {
     let start = USER_BASE;
     let end = USER_BASE + PAGE_BYTES;
 
-    // Linux user mappings may be W+X; the VMA layer restricts it to
-    // anonymous private ranges.
+    // A compatibility policy may relax user W+X; the native profile rejects
+    // it. The mapping layer still enforces any finer object rules.
     let wx = PageFlags::WRITE
         .union(PageFlags::EXEC)
         .union(PageFlags::USER);
+    let _policy_guard = crate::policy::POLICY_TEST_LOCK.lock();
+    let previous_policy = crate::policy::write_execute_policy();
+    crate::policy::set_write_execute_policy(crate::policy::WriteExecutePolicy::Strict);
+    assert_eq!(
+        protect(&store, root, start, end, wx),
+        Err(KernelError::InvalidArgument)
+    );
+    crate::policy::set_write_execute_policy(crate::policy::WriteExecutePolicy::AllowUser);
     protect(&store, root, start, end, wx).unwrap();
     let page = leaf(&store, root, start);
     assert!(page.is_present() && page.is_user() && page.is_writable());
@@ -364,6 +373,7 @@ fn protect_updates_permissions_and_rejects_invalid_ranges() {
     );
 
     protect(&store, root, start, end, USER_READ).unwrap();
+    crate::policy::set_write_execute_policy(previous_policy);
     let page = leaf(&store, root, start);
     assert!(page.is_present() && page.is_user() && !page.is_writable());
     assert!(page.bits() & PageTableEntry::NO_EXECUTE != 0);

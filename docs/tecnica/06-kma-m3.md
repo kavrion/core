@@ -5,8 +5,8 @@
 Este documento describe el alcance implementado de KMA-M3 en
 [`src/kma/`](../../src/kma/) y su relación con el cargador M0 de
 [`05-kma-m0.md`](05-kma-m0.md). El diseño de referencia es el formato y parser
-KMA de [`kernel-libs/kma/docs/README.md`](../../../kernel-libs/kma/docs/README.md)
-y [`kernel-libs/kma/README.md`](../../../kernel-libs/kma/README.md); aquí se
+KMA de [`kernel-libs/kma/docs/README.md`](../../../libs/kma/docs/README.md)
+y [`kernel-libs/kma/README.md`](../../../libs/kma/README.md); aquí se
 documenta únicamente lo que existe y se separa lo que queda diferido a la fase
 de hardware/SMP.
 
@@ -22,7 +22,8 @@ de hardware/SMP.
 | Estadísticas, anillo de eventos y formateo de log | Exposición de `KmaStats`/`KmaEventLog` por `/proc` o sysfs |
 | Fuzzing determinista de host del parser y de la tubería de metadatos/secciones | Fuzzing formal con cobertura/libFuzzer en QEMU o hardware |
 
-`kernel/src/kma.rs` integra `KmaManager` en el arranque: carga e inicializa los
+`repos/services/src/kma.rs` (reexportado por `kernel`) integra `KmaManager` en
+el arranque: carga e inicializa los
 fixtures demo e imports, comprueba `Busy`, descarga con `exit`/teardown,
 rechaza el fixture manipulado y publica `kernel: kma ...`. `kma::run` sigue
 disponible como contrato one-shot de M0.
@@ -172,7 +173,7 @@ root o el allocator.
 `Display`, `KmaEvent` implementa `Display` y `KmaEventLog::write_log` /
 `KmaManager::write_log` escriben líneas `kma: ...` en cualquier
 `core::fmt::Write` para que `kernel` las vuelque a consola o log. El
-`kernel/src/kma.rs` actual usa `KmaManager` y emite sus propias líneas
+`repos/services/src/kma.rs` actual usa `KmaManager` y emite sus propias líneas
 `kernel: kma ...` para conservar el contrato de `kma-smoke.py`; `write_log`
 queda disponible para una futura exposición por `/proc` o sysfs.
 
@@ -180,7 +181,7 @@ queda disponible para una futura exposición por `/proc` o sysfs.
 
 Sin crates externos:
 
-- `repos/kernel-libs/kma/tests/mutations.rs`: PRNG xorshift64 determinista
+- `repos/libs/kma/tests/mutations.rs`: PRNG xorshift64 determinista
   sobre `demo.kmod` y `demo-imports.kmod` (512 iteraciones por fixture) además
   de casos dirigidos de cabeceras ELF, conteos enormes, solapes, W^X,
   relocaciones, firma y metadatos truncados. El test comprueba que ninguna
@@ -206,7 +207,8 @@ con cobertura (`cargo-fuzz`/AFL) que sigue pendiente para hardware/CI.
 | `src/kma/tests/telemetry.rs` (1) | Stats, eventos, anillo acotado y líneas de log. |
 | `src/kma/tests/fuzz.rs` (4) | Mutaciones deterministas y entradas malformadas del parser/cargador. |
 
-Total de `kernel-core`: 209 tests de host a fecha de este documento.
+Total de `kernel-core`: 230 tests de host en `src/` + 5 tests de arquitectura
+(`repos/core/tests/architecture.rs`) a fecha de este documento.
 
 ## 7. Límites pendientes y honestidad de fase
 
@@ -223,7 +225,8 @@ Total de `kernel-core`: 209 tests de host a fecha de este documento.
 - **Ventana one-shot:** `run` no soporta dependencias, parámetros,
   `NO_UNLOAD` ni SMP; `KmaManager` sí soporta dependencias y `NO_UNLOAD`, pero
   rechaza parámetros y SMP.
-- **Integración en `kernel`:** `kernel/src/kma.rs` usa `KmaManager` en el
+- **Integración en `kernel`:** `repos/services/src/kma.rs` (reexportado por
+  `kernel`) usa `KmaManager` en el
   arranque (demo, imports, `Busy`, descarga y fixture manipulado) y conserva
   las líneas `kernel: kma ...` que exige el smoke; falta exponer
   `KmaStats`/`write_log` por `/proc` o sysfs y cubrir descarga en caliente

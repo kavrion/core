@@ -1,66 +1,25 @@
-//! Kernel error type and conversion to Linux `errno`.
+//! Neutral kernel error and result aliases.
+//!
+//! The semantic error type is defined once in `kavrion-abi` and shared by
+//! the trusted core, services and ABI personalities. Linux `errno` mapping
+//! lives exclusively in the optional `abi-linux` crate.
 
-use kernel_abi::Errno;
-
-/// Internal kernel error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KernelError {
-    NoMemory,
-    InvalidArgument,
-    NotSupported,
-    Fault,
-    Busy,
-    Io,
-    Corrupted,
-    PermissionDenied,
-    NotFound,
-    AlreadyExists,
-    WouldBlock,
-    Interrupted,
-    Timeout,
-    Abi(Errno),
-}
-
-impl KernelError {
-    /// Map to the userspace-visible error.
-    pub const fn as_errno(self) -> Errno {
-        match self {
-            Self::NoMemory => Errno::ENOMEM,
-            Self::InvalidArgument => Errno::EINVAL,
-            Self::NotSupported => Errno::ENOSYS,
-            Self::Fault => Errno::EFAULT,
-            Self::Busy => Errno::EBUSY,
-            Self::Io => Errno::EIO,
-            Self::Corrupted => Errno::EIO,
-            Self::PermissionDenied => Errno::EACCES,
-            Self::NotFound => Errno::ENOENT,
-            Self::AlreadyExists => Errno::EEXIST,
-            Self::WouldBlock => Errno::EAGAIN,
-            Self::Interrupted => Errno::EINTR,
-            Self::Timeout => Errno::ETIMEDOUT,
-            Self::Abi(errno) => errno,
-        }
-    }
-}
-
-impl From<Errno> for KernelError {
-    fn from(value: Errno) -> Self {
-        Self::Abi(value)
-    }
-}
-
-/// Result type used inside the kernel.
-pub type KernelResult<T> = core::result::Result<T, KernelError>;
+pub use kavrion_abi::error::{KvError as KernelError, KvResult as KernelResult};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn maps_to_errno() {
-        assert_eq!(KernelError::NoMemory.as_errno(), Errno::ENOMEM);
-        assert_eq!(KernelError::InvalidArgument.as_errno(), Errno::EINVAL);
-        assert_eq!(KernelError::NotSupported.as_errno(), Errno::ENOSYS);
-        assert_eq!(KernelError::from(Errno::EACCES).as_errno(), Errno::EACCES);
+    fn neutral_errors_have_distinct_status_codes() {
+        assert!(KernelError::NoMemory.as_status() < 0);
+        assert_eq!(
+            KernelError::from_status(KernelError::InvalidArgument.as_status()),
+            Some(KernelError::InvalidArgument)
+        );
+        assert_eq!(
+            KernelError::from_status(KernelError::NotFound.as_status()),
+            Some(KernelError::NotFound)
+        );
     }
 }

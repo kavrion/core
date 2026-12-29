@@ -4,7 +4,7 @@
 
 Este documento fija el contrato del cargador KMA-M0 implementado en
 [`src/kma/`](../../src/kma/) y [`src/kma_image.rs`](../../src/kma_image.rs), y
-su frontera con el parser de `repos/kernel-libs/kma`.
+su frontera con el parser de `repos/libs/kma`.
 M0 se conserva como camino de arranque (`kma::run`). Las firmas Ed25519 (M1),
 los exports/imports versionados y el registro (M2) y la descarga segura,
 cuotas, instrumentación y fuzzing (M3) se describen en
@@ -19,7 +19,7 @@ sigue.
 
 | Incluido en M0 | Añadido en M1-M3 (ver [06](06-kma-m3.md)) |
 |---|---|
-| ELF64 `ET_REL` y `.kma.meta` v1 vía `repos/kernel-libs/kma` | Firma Ed25519 y keyring |
+| ELF64 `ET_REL` y `.kma.meta` v1 vía `repos/libs/kma` | Firma Ed25519 y keyring |
 | ABI 1.0 y `vermagic` fijo | Imports/exports versionados |
 | Cero imports | Dependencias, parámetros, SMP real |
 | `R_X86_64_64/PC32/PLT32/32/32S` con símbolos locales | Compresión, TLS, init arrays |
@@ -27,8 +27,8 @@ sigue.
 | Fixture C y smoke QEMU | Política de claves y tooling `kavrion-module` |
 
 El diseño de referencia es el formato y parser KMA de
-[`kernel-libs/kma/docs/README.md`](../../../kernel-libs/kma/docs/README.md) y
-[`kernel-libs/kma/README.md`](../../../kernel-libs/kma/README.md); la
+[`kernel-libs/kma/docs/README.md`](../../../libs/kma/docs/README.md) y
+[`kernel-libs/kma/README.md`](../../../libs/kma/README.md); la
 implementación de M0 es deliberadamente más estricta que el diseño completo.
 
 ## 2. Contrato del módulo
@@ -127,7 +127,7 @@ de arranque. No hay TLB shootdown porque no hay CPUs activas.
 
 ## 6. Fixture y regeneración
 
-`repos/kernel-libs/kma/fixtures/demo.c` se compila con
+`repos/libs/kma/fixtures/demo.c` se compila con
 `-fno-pic -fno-pie -mcmodel=kernel`, sin stack protector ni unwind tables.
 `fixtures/regenerate.sh` elimina `.comment`, `.note.GNU-stack`,
 `.note.gnu.property` y `.eh_frame`, añade `.kma.meta`/`.kma.signature` con
@@ -135,10 +135,10 @@ de arranque. No hay TLB shootdown porque no hay CPUs activas.
 `demo.kmod` se versiona porque el kernel lo embebe con `include_bytes!`.
 
 ```sh
-./repos/kernel-libs/kma/fixtures/regenerate.sh
+./repos/libs/kma/fixtures/regenerate.sh
 cargo test -p kma --test fixture --offline
-python3 repos/kernel-tests/qemu/kma-smoke.py esp
-KMA=1 SMP=1 TIMEOUT=90 bash repos/kernel-tests/qemu/matrix-smoke.sh
+python3 repos/tests/qemu/kma-smoke.py esp
+KMA=1 SMP=1 TIMEOUT=90 bash repos/tests/qemu/matrix-smoke.sh
 ```
 
 ## 7. Límites conocidos
@@ -148,7 +148,8 @@ KMA=1 SMP=1 TIMEOUT=90 bash repos/kernel-tests/qemu/matrix-smoke.sh
   dependencias, `NO_UNLOAD`, refcount, quiescencia, cuotas e instrumentación,
   pero sigue rechazando SMP y parámetros.
 - La descarga en caliente de `KmaManager` está probada en host con mocks de
-  page tables y frames y `kernel/src/kma.rs` ya lo usa en el arranque con los
+  page tables y frames y `repos/services/src/kma.rs` (reexportado por `kernel`)
+  ya lo usa en el arranque con los
   fixtures demo e imports; la quiescencia real por CPU/TLB shootdown depende
   del scheduler SMP (fase hardware/SMP).
 - Ventana fija en el slot PML4 288 con slots de 1 GiB; un futuro asignador
@@ -167,5 +168,5 @@ KMA=1 SMP=1 TIMEOUT=90 bash repos/kernel-tests/qemu/matrix-smoke.sh
 | `cargo test -p kernel-core --offline` | Layout del descriptor, plan de imagen, copia, relocaciones de las cinco clases, rechazo de descriptores manipulados, fixturas sin imports, lifecycle M3, cuotas, telemetría y fuzz de host. |
 | `cargo test -p kma --test fixture --offline` | El `.kmod` commiteado parsea, expone `kma_module` y resuelve sus tres relocaciones. |
 | `cargo check/clippy -p kernel-core --target x86_64-unknown-none` | Compilación bare-metal del loader. |
-| `python3 repos/kernel-tests/qemu/kma-smoke.py esp` | Carga real, ejecución de `init`/`exit`, unload y arranque normal en QEMU/OVMF. |
+| `python3 repos/tests/qemu/kma-smoke.py esp` | Carga real, ejecución de `init`/`exit`, unload y arranque normal en QEMU/OVMF. |
 | `KMA=1 SMP=1 matrix-smoke.sh` | El mismo camino con `-smp 4` y el resto de la matriz. |

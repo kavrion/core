@@ -116,6 +116,9 @@ msi_stub:
     push r14
     push r15
 
+    /* MSI vectors can target parked APs, which have not enabled XSAVE/XCR0.
+       Save only the kernel-visible legacy x87/SSE area with FXSAVE (the
+       kernel itself does not use AVX; legacy SSE preserves upper YMM bits). */
     sub rsp, 512
     fxsave [rsp]
 

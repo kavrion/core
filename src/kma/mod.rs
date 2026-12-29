@@ -1,7 +1,7 @@
 //! KMA module loader: validation, mapping, lifecycle, quotas and telemetry.
 //!
 //! This module is the kernel half of KMA. It consumes the parser and
-//! validator from `repos/kernel-libs/kma`, maps module sections into private
+//! validator from `repos/libs/kma`, maps module sections into private
 //! kernel windows, applies relocations (including imports resolved against
 //! [`DEFAULT_EXPORTS`]), enforces W^X, calls the module's `init`/`exit` entry
 //! points and tears the image down without leaving stale mappings or frames.
