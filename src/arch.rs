@@ -70,7 +70,7 @@ pub fn set_syscall_exit_hook(hook: x86_64::syscall::SyscallExitHook) {
 ///
 /// The hook may return a different [`x86_64::exceptions::InterruptFrame`] to
 /// switch tasks; the kernel registers `process::on_timer` for ring-3 frames.
-pub fn set_timer_hook(hook: x86_64::timer::TimerHook) {
+pub fn set_timer_hook(hook: TimerHook) {
     x86_64::timer::set_timer_hook(hook);
 }
 
@@ -128,4 +128,94 @@ pub fn monotonic_duration() -> crate::time::Duration {
 /// interrupts masked (`IF=0`).
 pub fn monotonic_nanos() -> u64 {
     x86_64::timer::monotonic_nanos()
+}
+
+/// Neutral task frame used by process scheduling and ABI policy adapters.
+pub type TaskFrame = x86_64::exceptions::InterruptFrame;
+
+/// Start of the low user virtual window for the active architecture.
+pub const USER_BASE: u64 = x86_64::syscall::USER_BASE;
+/// End of the low user virtual window for the active architecture.
+pub const USER_LIMIT: u64 = x86_64::syscall::USER_LIMIT;
+/// User code selector value for the active architecture.
+pub const USER_CODE_SELECTOR: u64 = x86_64::gdt::USER_CODE_SELECTOR as u64;
+/// User data selector value for the active architecture.
+pub const USER_DATA_SELECTOR: u64 = x86_64::gdt::USER_DATA_SELECTOR as u64;
+/// Kernel code selector value for the active architecture.
+pub const KERNEL_CODE_SELECTOR: u64 = x86_64::gdt::KERNEL_CODE_SELECTOR as u64;
+/// Kernel data selector value for the active architecture.
+pub const KERNEL_DATA_SELECTOR: u64 = x86_64::gdt::KERNEL_DATA_SELECTOR as u64;
+/// Start of the kernel half of the address space.
+pub const KERNEL_BASE: u64 = x86_64::KERNEL_BASE;
+/// Timer interrupt vector.
+pub const TIMER_VECTOR: u8 = x86_64::timer::TIMER_VECTOR;
+/// Page-fault exception vector.
+pub const PAGE_FAULT_VECTOR: u64 = x86_64::exceptions::PAGE_FAULT_VECTOR;
+/// Size of the static kernel syscall stack.
+pub const SYSCALL_STACK_SIZE: usize = x86_64::syscall::SYSCALL_STACK_SIZE;
+/// Number of bootstrap child stacks in the core pool.
+pub const CHILD_STACK_COUNT: usize = x86_64::syscall::CHILD_STACK_COUNT;
+/// Size of each bootstrap child stack.
+pub const CHILD_STACK_SIZE: usize = x86_64::syscall::CHILD_STACK_SIZE;
+
+/// Signature of the timer hook invoked on a ring-3 tick.
+pub type TimerHook = x86_64::timer::TimerHook;
+/// Signature of the ring-3 page-fault hook.
+pub type PageFaultHook = x86_64::exceptions::PageFaultHook;
+/// Signature of the ring-3 non-page-fault exception hook.
+pub type UserExceptionHook = x86_64::exceptions::UserExceptionHook;
+
+/// Frame of the syscall currently being dispatched, if any.
+pub fn current_frame() -> Option<*mut TaskFrame> {
+    x86_64::syscall::current_frame()
+}
+
+/// Read a saved frame through a raw pointer.
+pub fn read_frame(frame: *mut TaskFrame) -> Option<TaskFrame> {
+    x86_64::syscall::read_frame(frame)
+}
+
+/// Read the saved code selector of a frame through a raw pointer.
+pub fn read_frame_cs(frame: *mut TaskFrame) -> Option<u64> {
+    x86_64::syscall::read_frame_cs(frame)
+}
+
+/// Write a saved frame through a raw pointer.
+pub fn write_frame(frame: *mut TaskFrame, value: &TaskFrame) -> bool {
+    x86_64::syscall::write_frame(frame, value)
+}
+
+/// Reset a frame for a fresh user execution image.
+pub fn reset_frame_for_exec(frame: *mut TaskFrame, entry: u64, stack_top: u64) -> bool {
+    x86_64::syscall::reset_frame_for_exec(frame, entry, stack_top)
+}
+
+/// Store a signed syscall result in a frame.
+pub fn set_frame_result(frame: *mut TaskFrame, result: i64) {
+    x86_64::syscall::set_frame_result(frame, result)
+}
+
+/// Program the TSS privilege stack top used by interrupt entries.
+pub fn set_kernel_rsp0(top: u64) {
+    x86_64::tss::set_rsp0(top);
+}
+
+/// Install the ring-3 page-fault hook.
+pub fn set_page_fault_hook(hook: PageFaultHook) {
+    x86_64::exceptions::set_page_fault_hook(hook);
+}
+
+/// Install the ring-3 non-page-fault exception hook.
+pub fn set_user_exception_hook(hook: UserExceptionHook) {
+    x86_64::exceptions::set_user_exception_hook(hook);
+}
+
+/// Monotonic timer ticks since timer initialization.
+pub fn ticks() -> u64 {
+    x86_64::timer::ticks()
+}
+
+/// Flush cached translations for `[start, end)` on the local CPU.
+pub fn flush_local_tlb_range(start: u64, end: u64) {
+    x86_64::ipi::flush_local_range(start, end);
 }

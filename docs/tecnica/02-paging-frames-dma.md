@@ -182,8 +182,10 @@ Contratos:
   usuario y cubre también la región alta; una página `PROT_NONE` no es
   validable como acceso de usuario.
 - `protect_user_range` cambia permisos preservando la dirección física y el
-  marcador `SOFTWARE_SHARED`, permite W+X en hojas `USER` (la política de
-  anónimo privado vive en el VMA de `kernel`) y permite volver desde `PROT_NONE`
+  marcador `SOFTWARE_SHARED`, valida W+X con `policy::WriteExecutePolicy`
+  (default `Strict`; solo `AllowUser`, instalado por
+  `abi-linux/src/linux_entry.rs`, permite W+X en hojas `USER` y la política de
+  anónimo privado vive en el VMA de `abi-linux`) y permite volver desde `PROT_NONE`
   (`USER` solo) a permisos normales en la región alta. En la ventana baja no
   convierte un hueco supervisor en hoja de usuario.
 - `unmap_user_range` limpia hojas privadas y libera sus frames; las hojas

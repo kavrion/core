@@ -44,7 +44,7 @@ repos/core/
 │   │   └── 06-kma-m3.md
 │   └── estructura.md       # este documento
 ├── tests/
-│   └── architecture.rs     # 5 tests: grafo de los 7 servicios (incl. kernel-services), features de kernel y tokens ABI
+│   └── architecture.rs     # 25 tests: grafo (7 servicios + kernel-services), features, imports reales y restos extraídos
 └── src/
     ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
     ├── arch.rs             # fachada de arquitectura
@@ -108,7 +108,7 @@ paging core, frame allocator o FPU.
 | Archivo | Responsabilidad | Notas |
 |---|---|---|
 | `src/lib.rs` | Declara los módulos, re-exporta `KernelError`/`KernelResult`, `kernel_boot` y `CORE_VERSION`. | Punto de entrada; no debe contener lógica. |
-| `src/arch.rs` | Fachada de arquitectura: `early_init()`/`init()` y módulo `x86_64`. | El resto del kernel no debe asumir detalles x86 fuera de `arch/`. |
+| `src/arch.rs` | Fachada neutral de arquitectura: `early_init()`/`init()`, `TaskFrame`, `USER_BASE`/`USER_LIMIT`, helpers de frame/timer/TSS, hooks, reloj monótono e interrupciones; también expone `x86_64`. | Los servicios consumen esta fachada y no importan `kernel_core::arch::x86_64`; el resto del kernel no debe asumir detalles x86 fuera de `arch/`. |
 | `src/arch/x86_64/mod.rs` | `init()`: TSS, GDT, `ltr`, IDT, `fpu::init`; constantes (`KERNEL_BASE`, `USER_TOP`, `PAGE_SIZE`) y re-exports de GDT/IDT/excepciones/timer. `interrupts` re-exporta `irq`. | Orden de arranque crítico: no habilitar IRQs hasta que el timer/IDT estén listos. |
 
 ### Arquitectura x86_64
@@ -138,7 +138,7 @@ paging core, frame allocator o FPU.
 | `src/mmio.rs` | `MmioRegion` valida base/longitud, reclama un rango físico único (máx. 32) y expone lectura/escritura volátil de 8/16/32/64 bits y slices; `MmioMapper` es el seam `unsafe` para mapear con page tables. `MmioAccess` abstrae el acceso para mocks. | **[TCB crítico]** Los accesos a registros usan `read_volatile`/`write_volatile` en bloques `unsafe` con `// SAFETY:`; `MmioMapper` es un trait `unsafe` y los slices de test usan `from_raw_parts`. `Drop` libera el claim pero no desmapea. `test_buffer` solo existe en `cfg(test)` o feature `host-test`. |
 | `src/fb.rs` | `FbMem` valida `base`, geometría y overflow del framebuffer GOP; `with_mut` expone un prefijo mutable con bounds check; `from_test_buffer` (solo `cfg(test)`) respalda los tests de host con un `Vec<u8>`. | **[TCB crítico]** Único `unsafe` de framebuffer del árbol (`from_raw_parts_mut`); no es `Clone`/`Copy` y solo admite una ventana viva. |
 | `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación base de W^X y la decisión final la toma `src/policy.rs` (`WriteExecutePolicy`); `SHARED` marca páginas del page cache. |
-| `src/policy.rs` | Política configurable de W^X: `WriteExecutePolicy::{Strict,AllowUser}`, `set_write_execute_policy`, `write_execute_policy`, `write_execute_allowed`, `check_write_execute`. | El perfil nativo instala `Strict`; el adaptador de compatibilidad puede instalar `AllowUser` (solo hojas `USER`). Default de librería `AllowUser` para no romper servicios/tests existentes hasta que el kernel selecciona el perfil. |
+| `src/policy.rs` | Política configurable de W^X: `WriteExecutePolicy::{Strict,AllowUser}`, `set_write_execute_policy`, `write_execute_policy`, `write_execute_allowed`, `check_write_execute`. | Default de librería `Strict`; `AllowUser` solo lo instala `abi-linux/src/linux_entry.rs` (relaja únicamente hojas `USER` y su capa VMA limita el W+X a anónimo privado). |
 | `src/pe.rs` | Parser mínimo PE/COFF: cabeceras, secciones y flags `IMAGE_SCN_MEM_*`. | Solo para mapear la imagen UEFI con permisos; no valida ni carga binarios. |
 
 ### CPU, interrupciones, FPU y sincronización
@@ -237,7 +237,7 @@ Checklist para tocar el TCB:
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests` o en submódulos de `tests/` (p. ej.
   `src/kma/tests/`). Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 230 tests de host en `src/` + 5 tests de arquitectura
+- **Cobertura actual**: 231 tests de host en `src/` + 25 tests de arquitectura
   en `tests/architecture.rs` (verifican el grafo de manifiestos sobre los 7
   servicios —`kernel-core`, `kernel-fs`, `kernel-net`, `kernel-drivers`,
   `kernel-gfx`, `kernel-libs` y `kernel-services`—, que
@@ -249,7 +249,13 @@ Checklist para tocar el TCB:
   `abi-native` sin `abi-linux`, que la feature `abi-linux` active
   `dep:abi-linux`, que las fuentes de servicio no contengan los tokens
   `kernel_abi`/`abi_linux`/`abi_native` y que los manifiestos sean únicos y
-  estén en el workspace). El reparto por
+  estén en el workspace). El guard escanea también `kernel-services`, elimina
+  comentarios/`#[cfg(test)]`/archivos de test antes de comprobar tokens e
+  imports reales, y fija los restos extraídos de la pasada de neutralización
+  (default `Strict`, DRM master/auth, net wire/IFF, VFS mount/socket/state,
+  sysfs/devfs/uevent, ext4 `dev_t`, tmpfs `mode`, 9P, gfx input/DRM, firmware,
+  HID, fixtures gateadas, FD flags/block ioctls, direcciones pendientes y
+  empaquetado neutral de device numbers). El reparto por
   archivo del corte anterior (orientativo; el total vigente es el de arriba) es:
   `paging` 21, `user_space` 19, `syscall` 18, `frame` 12, `fb` 12, `gdt` 5,
   `idt` 6, `clock` 3, `time` 6, `smp` 13, `mmio` 8, `kma` 41 (loader 19,
@@ -319,11 +325,16 @@ Checklist para tocar el TCB:
   `arch::monotonic_duration` para `CLOCK_MONOTONIC`/`CLOCK_REALTIME`, uptime y
   timestamps en lugar de `timer::ticks()`. Los deadlines de scheduling y
   `poll`/`timerfd` siguen en ticks LAPIC hasta calibrar también el tick.
-- Los tests de `tests/architecture.rs` son un ratchet de frontera: si
-  cualquiera de los 7 servicios (incluido `kernel-services`) empieza a depender
-  de `kernel-abi`, `abi-linux` o `abi-native`, o importa
-  `kernel_abi`/`abi_linux`/`abi_native`, si `abi-linux` depende hacia fuera, o
-  si `kernel` deja de declarar `abi-linux` como opcional o lo activa en default,
-  la suite falla. Mantén el grafo de `Cargo.toml` y este documento alineados.
+- Los tests de `tests/architecture.rs` (25) son un ratchet de frontera y de
+  neutralidad: si cualquiera de los 7 servicios (incluido `kernel-services`)
+  empieza a depender de `kernel-abi`, `abi-linux` o `abi-native`, o importa
+  `kernel_abi`/`abi_linux`/`abi_native` en código de producción, si `abi-linux`
+  depende hacia fuera, si `kernel` deja de declarar `abi-linux` como opcional o
+  lo activa en default, o si reaparecen semántica Linux o tablas wire en el
+  lado neutral (un default de política distinto de `Strict`, DRM master/auth en
+  gfx, tablas IFF/rtnetlink,
+  parser uevent o catálogo Linux en fs, `dev_t` Linux, tmpfs `0o1777`, keymap en
+  gfx, `/lib/firmware` en drivers, etc.), la suite falla. Mantén el grafo de
+  `Cargo.toml` y este documento alineados.
 - La documentación de este archivo debe actualizarse en el mismo bloque que
   cree o mueva un módulo; si no, el bloque no está terminado.

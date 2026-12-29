@@ -10,18 +10,21 @@ Refactor ABI Fase 2/3 y extracción de semántica Linux residual (2026-12-29):
 el error `KvError` (alias `KernelError`/`KernelResult`), sin `errno` Linux; no
 depende de `abi-linux`, `abi-native` ni `kernel-services`.
 Repositorio: `repos/core`. Los servicios neutrales se movieron a
-`repos/services` (`kernel-services`, 705 tests) y el dispatcher Linux,
+`repos/services` (`kernel-services`, 703 tests) y el dispatcher Linux,
 seccomp, frame de señal, `security_uapi/`, vistas `linux_views/` y runtime
 `user_runtime/` a `repos/abi-linux`; `kernel` es native-only por defecto y
 activa `abi-linux` con su feature opcional (verificado por
-`repos/core/tests/architecture.rs`, 5 tests sobre los 7 servicios). La entrada
-syscall es configurable con `SyscallEntryLayout`/`RegisterSlot`/
-`NEUTRAL_FMASK`/`set_entry_layout`; `abi-linux/src/linux_entry.rs` instala
-`LINUX_FMASK=0x257fd5`, `LINUX_ENTRY_LAYOUT`, hook int80 y `AllowUser`. La
-política W^X es `WriteExecutePolicy::{Strict,AllowUser}` con hooks
+`repos/core/tests/architecture.rs`, 25 tests sobre los 7 servicios y
+`kernel-services`). La fachada neutral `arch` expone `TaskFrame`, `USER_BASE`,
+`USER_LIMIT` y helpers de frame/timer/TSS sin importar `arch::x86_64` desde los
+servicios. La entrada syscall es configurable con `SyscallEntryLayout`/
+`RegisterSlot`/`NEUTRAL_FMASK`/`set_entry_layout`; `abi-linux/src/linux_entry.rs`
+instala `LINUX_FMASK=0x257fd5`, `LINUX_ENTRY_LAYOUT`, hook int80 y `AllowUser`.
+La política W^X es `WriteExecutePolicy::{Strict,AllowUser}` con hooks
 `set_write_execute_policy`/`write_execute_allowed`/`check_write_execute`
-(`Strict` en el kernel nativo; default de librería `AllowUser` por
-compatibilidad de tests de servicios, documentado). El puente `int 0x80` de
+(default de librería `Strict`; `AllowUser` solo lo instala
+`abi-linux/src/linux_entry.rs` y su capa VMA restringe el W+X a anónimo
+privado). El puente `int 0x80` de
 este crate quedó neutral: `set_int80_hook`/`clear_int80_hook`
 (`Int80Hook = fn(&mut InterruptFrame)`) y fallback
 `KernelError::NotSupported.as_status()`, sin constantes ni consola Linux.
@@ -76,10 +79,15 @@ MSI/MSI-X: `arch/x86_64/msi.rs` reserva los vectores `0x50..0x60`, usa un stub
 con `fxsave`, lee el ISR del LAPIC y despacha el handler registrado. IPIs
 `0xF0`/`0xF1` comparten stub y despacho.
 
-Tests de host: **230 en `src/` + 5 de arquitectura** en
+Tests de host: **231 en `src/` + 25 de arquitectura** en
 `repos/core/tests/architecture.rs` (41 de KMA-M0/M1/M2/M3, 13 de `smp`, 8 de
 `mmio`, `percpu`/IPI, MSI, conversiones/calibración del reloj monótono y el
-ratchet de grafo/frontera ABI). Los smokes de QEMU/OVMF viven en `repos/tests`.
+ratchet de grafo/frontera ABI y restos neutralizados). El guard escanea también
+`kernel-services`, elimina comentarios/`#[cfg(test)]`/archivos de test antes de
+comprobar tokens, valida imports reales y cubre default `Strict`, policy y
+fachada `arch`, y los restos de DRM/master/auth, net wire, VFS, sysfs/devfs,
+ext4, tmpfs, 9P, gfx, firmware, HID, fixtures, FD, direcciones pendientes y
+device numbers. Los smokes de QEMU/OVMF viven en `repos/tests`.
 
 ## Build
 

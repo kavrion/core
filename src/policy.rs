@@ -1,16 +1,11 @@
 //! Configurable memory and execution policy hooks.
 //!
 //! The trusted core owns the page-table mechanism, not the compatibility
-//! policy of a particular ABI personality. The kernel composition selects the
-//! active write/execute policy at boot: the native profile installs
-//! [`WriteExecutePolicy::Strict`], while a compatibility adapter may install
-//! [`WriteExecutePolicy::AllowUser`] and enforce finer object-level rules
-//! (for example anonymous-private mappings only) in its own mapping layer.
-//!
-//! Until the kernel composition installs a policy, the library keeps the
-//! legacy user-window compatibility mode so neutral services and their host
-//! tests continue to work unchanged; supervisor mappings are always subject
-//! to strict W^X regardless of the selected mode.
+//! policy of a particular ABI personality. The active write/execute policy
+//! defaults to [`WriteExecutePolicy::Strict`]: supervisor and user mappings
+//! never carry write and execute together unless the kernel composition or an
+//! ABI adapter explicitly installs [`WriteExecutePolicy::AllowUser`] and
+//! enforces finer object-level rules in its own mapping layer.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -39,9 +34,9 @@ impl WriteExecutePolicy {
 
 /// Library-level default before the kernel composition selects a profile.
 ///
-/// Existing service mappers and their host tests rely on user mappings being
-/// accepted until the native profile installs [`WriteExecutePolicy::Strict`].
-const DEFAULT_POLICY: WriteExecutePolicy = WriteExecutePolicy::AllowUser;
+/// The native default is strict W^X; only a compatibility adapter that owns
+/// its own object-level mapping rules may install [`WriteExecutePolicy::AllowUser`].
+const DEFAULT_POLICY: WriteExecutePolicy = WriteExecutePolicy::Strict;
 
 static ACTIVE_POLICY: AtomicU8 = AtomicU8::new(DEFAULT_POLICY as u8);
 
@@ -91,6 +86,18 @@ mod tests {
 
     fn restore_previous(previous: WriteExecutePolicy) {
         set_write_execute_policy(previous);
+    }
+
+    #[test]
+    fn library_default_policy_is_strict() {
+        let _guard = POLICY_TEST_LOCK.lock();
+        assert_eq!(DEFAULT_POLICY, WriteExecutePolicy::Strict);
+        assert_eq!(write_execute_policy(), WriteExecutePolicy::Strict);
+        let wx = PageFlags::READ
+            .union(PageFlags::WRITE)
+            .union(PageFlags::EXEC)
+            .union(PageFlags::USER);
+        assert_eq!(check_write_execute(wx), Err(KernelError::InvalidArgument));
     }
 
     #[test]

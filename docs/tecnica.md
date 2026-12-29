@@ -31,13 +31,19 @@ este archivo solo indexa y no repite firmas ni tablas de bits.
 `KvError`/`KvResult` de `kavrion-abi`, reexportado como
 `KernelError`/`KernelResult` en `src/error.rs`, con estados propios KNA-1 y sin
 `errno` Linux. La traducción a `-errno` vive exclusivamente en la capa opcional
-`abi-linux`. Los 5 tests de `repos/core/tests/architecture.rs` fijan el grafo
-sobre los 7 servicios (incluido `kernel-services`), comprueban que `abi-linux`
+`abi-linux`. La fachada neutral `arch` (`TaskFrame`, `USER_BASE`/`USER_LIMIT`,
+helpers de frame/timer/TSS) evita que los servicios importen
+`arch::x86_64`. Los 25 tests de `repos/core/tests/architecture.rs` fijan el
+grafo sobre los 7 servicios y `kernel-services`, comprueban que `abi-linux`
 solo depende hacia dentro (`kavrion-abi`, `kernel-core`, `kernel-services`), que
 la dependencia `abi-linux` de `kernel` es `optional = true`, que `default`
 contiene `abi-native` y no `abi-linux`, que la feature `abi-linux` activa
-`dep:abi-linux`, y prohíben los tokens `kernel_abi`/`abi_linux`/`abi_native` en
-las fuentes de los servicios.
+`dep:abi-linux`, prohíben los tokens `kernel_abi`/`abi_linux`/`abi_native` en
+las fuentes de producción de los servicios (eliminando comentarios,
+`#[cfg(test)]` y archivos de test antes de comprobar) y verifican los restos
+extraídos de la neutralización (default `Strict`, DRM/master/auth, net wire/IFF,
+VFS, sysfs/devfs/uevent, ext4, tmpfs, 9P, gfx, firmware, HID, fixtures, FD,
+direcciones pendientes y device numbers).
 
 ## Convenciones
 
