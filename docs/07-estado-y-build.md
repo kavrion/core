@@ -5,9 +5,22 @@ Detalle canónico: [`README.md`](README.md) (portal y estado resumido) y
 
 ## Estado
 
+Refactor ABI Fase 2/3 y limpieza de deuda (2026-12-29): `kernel-core` depende
+de `kavrion-abi` (`repos/abi`) para el contrato neutral y el error `KvError`
+(alias `KernelError`/`KernelResult`), sin `errno` Linux; no depende de
+`kernel-abi`, `abi-linux`, `abi-native` ni `kernel-services`. Repositorio:
+`repos/core`. Los servicios neutrales se movieron a `repos/services`
+(`kernel-services`, 779 tests) y el dispatcher Linux, seccomp y el frame de
+señal a `repos/abi-linux`; `kernel` es native-only por defecto y activa
+`abi-linux` con su feature opcional (verificado por
+`repos/core/tests/architecture.rs`, 5 tests sobre los 7 servicios). El puente
+`int 0x80` de este crate quedó neutral: `set_int80_hook`/`clear_int80_hook`
+(`Int80Hook = fn(&mut InterruptFrame)`) y fallback
+`KernelError::NotSupported.as_status()`, sin constantes ni consola Linux.
+
 F0 completo: GDT/TSS/IDT, excepciones, page tables propias, CR3, frame
 allocator, LAPIC/timer periódico y entrada nativa `syscall` con retorno por
-`iretq` (con `int 0x80` como compatibilidad). Sobre esa base, F1 y F2 usan ya:
+`iretq` (`int 0x80` como puente neutral con hook). Sobre esa base, F1 y F2 usan ya:
 mapping de user pages, entrada a ring 3, clonado/limpieza de la ventana de
 usuario, FPU/SSE por tarea, DMA contiguo, port I/O, APIC/timer, FS base y los
 helpers de frame. `kernel` consume `clone_user_space`, `clear_user_space`,
@@ -32,8 +45,9 @@ rango físico, expone acceso volátil seguro y deja el mapeo real detrás de
 automático, IOMMU ni cambios de caché posteriores al mapeo.
 
 KMA: `src/kma/loader.rs` conserva `kma::run` (ventana propia en el slot PML4
-288, relocaciones, W^X, `init`/`exit` y liberación); `kernel/src/kma.rs` usa
-`KmaManager` en el arranque con los fixtures demo e imports. M1 verifica firmas
+288, relocaciones, W^X, `init`/`exit` y liberación); `repos/services/src/kma.rs`
+(reexportado por `kernel`) usa `KmaManager` en el arranque con los fixtures demo
+e imports. M1 verifica firmas
 Ed25519 con `KmaKeyring` (`DEFAULT_KEYRING`
 con la clave de desarrollo), revocación por `(key_id, build_id)` y digest
 canónico de `kma`; un fixture manipulado se rechaza con `BadSignature`. M2
@@ -45,8 +59,8 @@ con quiescencia, rechazo por referencias (`Busy`), dependientes o
 `init`/mapeo fallidos, handles con generación `u64`, cuotas tipadas
 (`KmaQuotas`/`KmaQuotaError`), instrumentación (`KmaStats`, `KmaEventLog`,
 `write_log`) y tests de fuzzing determinista de host. `KmaManager` ya está
-cableado en `kernel/src/kma.rs`; la quiescencia real por CPU/TLB shootdown y la
-validación en hardware/SMP quedan pendientes. Contratos en
+cableado en `repos/services/src/kma.rs`; la quiescencia real por CPU/TLB
+shootdown y la validación en hardware/SMP quedan pendientes. Contratos en
 [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) y
 [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md).
 
@@ -54,9 +68,10 @@ MSI/MSI-X: `arch/x86_64/msi.rs` reserva los vectores `0x50..0x60`, usa un stub
 con `fxsave`, lee el ISR del LAPIC y despacha el handler registrado. IPIs
 `0xF0`/`0xF1` comparten stub y despacho.
 
-Tests de host: **209 en este crate** (41 de KMA-M0/M1/M2/M3, 13 de `smp`, 8 de
-`mmio`, `percpu`/IPI, MSI, y conversiones/calibración del reloj monótono). Los
-smokes de QEMU/OVMF viven en `kernel-tests`.
+Tests de host: **225 en `src/` + 5 de arquitectura** en
+`repos/core/tests/architecture.rs` (41 de KMA-M0/M1/M2/M3, 13 de `smp`, 8 de
+`mmio`, `percpu`/IPI, MSI, conversiones/calibración del reloj monótono y el
+ratchet de grafo/frontera ABI). Los smokes de QEMU/OVMF viven en `repos/tests`.
 
 ## Build
 

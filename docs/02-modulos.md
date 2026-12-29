@@ -19,7 +19,7 @@
 | `time` | `Duration`, `Instant`, `ClockSource`, `Timer` |
 | `console` | trait `Console` y consola nula |
 | `kma` | cargador KMA: `run` one-shot y `KmaManager` M3 con slots de 1 GiB en el slot PML4 288, W^X, `init`/`exit`, descarga con refcount/quiescencia, cuotas, stats/eventos, rollback y teardown de frames; `kma_image` planifica secciones con base y cuota, aplica relocaciones y valida `kma_module` |
-| `error` | `KernelError` y mapeo a `errno` |
+| `error` | `KernelError`/`KernelResult` como alias neutrales de `KvError`/`KvResult` (sin `errno` Linux) |
 | `pe` | parser mínimo de cabeceras y secciones PE/COFF para mapear la imagen UEFI con W^X |
 
 Contratos por dominio: [`tecnica.md`](tecnica.md) es el índice técnico y

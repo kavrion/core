@@ -8,17 +8,19 @@ la frontera de confianza.
 
 ## 1. Vista general
 
-`kernel-core` es un crate `no_std` (con `alloc`) que compila para
-`x86_64-unknown-none` y para host en tests. El `unsafe` estructural del kernel
-vive aquí, con `// SAFETY:` y una API segura alrededor; `kernel` mantiene
-excepciones documentadas en init/userland. No depende de servicios. No
-hay carpetas `tests/` ni `scripts/`: los tests de host viven en `src/`
-(incluidos `src/kma/tests/` y `src/user_space/tests.rs`) y los smokes de guest
-en `kernel-tests`.
+`kernel-core` (repositorio `repos/core`) es un crate `no_std` (con `alloc`)
+que compila para `x86_64-unknown-none` y para host en tests. El `unsafe`
+estructural del kernel vive aquí, con `// SAFETY:` y una API segura alrededor;
+`kernel` mantiene excepciones documentadas en init/userland. No depende de
+servicios ni de capas ABI Linux/nativas: su contrato neutral es `kavrion-abi`
+(`repos/abi`). Los tests de host viven en `src/` (incluidos `src/kma/tests/` y
+`src/user_space/tests.rs`) y en `tests/architecture.rs` (grafo de dependencias
+y frontera de tokens ABI); no hay carpeta `scripts/` ni `benches/`. Los smokes
+de guest viven en `repos/tests`.
 
 ```text
-kernel-core/
-├── Cargo.toml              # crate y dependencias (kernel-abi, kernel-boot, kma)
+repos/core/
+├── Cargo.toml              # package kernel-core; dependencias (kavrion-abi, kernel-boot, kma)
 ├── rust-toolchain.toml     # Rust 1.100.0 y targets
 ├── README.md               # índice de documentación
 ├── LICENSE / NOTICE        # Doble licencia GPL-3.0-or-later/comercial y atribución
@@ -41,6 +43,8 @@ kernel-core/
 │   │   ├── 05-kma-m0.md
 │   │   └── 06-kma-m3.md
 │   └── estructura.md       # este documento
+├── tests/
+│   └── architecture.rs     # 5 tests: grafo de los 7 servicios (incl. kernel-services), features de kernel y tokens ABI
 └── src/
     ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
     ├── arch.rs             # fachada de arquitectura
@@ -88,7 +92,7 @@ kernel-core/
     │   ├── manager.rs      # KmaManager: ciclo de vida persistente M3
     │   └── tests/          # tests host de loader, registry, manager, cuotas, telemetría y fuzz
     ├── kma_image.rs        # KMA: plan de secciones, copia, relocaciones y descriptor
-    ├── error.rs            # KernelError, KernelResult y errno
+    ├── error.rs            # KernelError/KernelResult como alias de KvError/KvResult (sin errno Linux)
     └── pe.rs               # parser PE/COFF para mapear la imagen UEFI
 ```
 
@@ -114,7 +118,7 @@ paging core, frame allocator o FPU.
 | `src/arch/x86_64/tss.rs` | TSS de 64 bits, `RSP0` (pila de kernel) e IST1 (doble falta); `set_rsp0`, `set_kernel_stack`, `set_ist1`. | **[TCB crítico]** Un `RSP0` inválido cuelga la entrada a ring 0. |
 | `src/arch/x86_64/idt.rs` | IDT de 256 entradas; excepciones 0..=31 presentes, vector 8 con IST1; `init` instala además el timer (32) y el gate `0x80`; carga de `lidt`. | **[TCB crítico]** El resto de vectores sigue no presente; no habilitar IRQs antes de instalar la IDT. |
 | `src/arch/x86_64/exceptions.rs` | Stubs `isr0..isr31`, `isr32` e `isr128`; `InterruptFrame` canónico de 22 `u64`; `exception_dispatch`, `exception_name` y `has_error_code`. | **[asm] [TCB crítico]** El frame es el contrato compartido con `syscall` y el scheduler. No cambiar el orden ni el tamaño sin tocar ambos stubs y los tests. |
-| `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool fijo de 31 pilas hijas tempranas (`CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES` de `kernel`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. |
+| `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80` con `Int80Hook`/`set_int80_hook`/`clear_int80_hook` y fallback neutral `NotSupported.as_status()`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool fijo de 31 pilas hijas tempranas (`CHILD_STACK_PROCESS_LIMIT = 256`; `kernel-services` usa `MAX_PROCESSES = 2048`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. Sin lógica, constantes ni consola Linux en `int 0x80`. |
 | `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks`, `TimerHook` y `monotonic_nanos`/`monotonic_duration` con fallback nominal (`NOMINAL_TICKS_PER_SEC = 100`). | **[TCB crítico]** `init` calibra el TSC (`clock::init`) con IF=0; el tick LAPIC sigue sin calibrar para scheduling y el hook solo debe desalojar ring 3. |
 | `src/arch/x86_64/clock.rs` | Reloj monótono TSC: `read_tsc` con `lfence`, `frequency_from_samples` puro, calibración contra PIT canal 2 (ventana de 10 ms) y `elapsed_nanos`/`elapsed_duration`. | **[TCB crítico]** Solo compila PIT/TSC en bare metal; host devuelve `None`/`Unsupported`. Rango aceptado 1 MHz..100 GHz; TSC asumido invariante y uniprocesador. |
 | `src/arch/x86_64/apic.rs` | Acceso MMIO volátil al LAPIC: enable, timer periódico, EOI, id, ESR e ICR (`send_init`/`send_startup`). | **[TCB crítico]** Las IPIs usan destino físico y el bit de delivery-status con presupuesto; no hay x2APIC. |
@@ -146,9 +150,9 @@ paging core, frame allocator o FPU.
 | `src/time.rs` | `Duration`, `Instant`, `ClockSource` y `Timer`. | Solo tipos/contratos; el reloj real y el tick están en `arch/x86_64/timer` y `kernel`. |
 | `src/task.rs` | `TaskId`, `ThreadId`, `TaskState` (incluye `Stopped`), `Context`, `Task` y trait `Scheduler`. | Vocabulario; la política fair y la entrega de `SIGSTOP`/`SIGCONT` viven en `kernel` y este trait no se usa allí. |
 | `src/console.rs` | Trait `Console`, `write_str` y `NullConsole`. | El driver serie concreto vive en `kernel`/`kernel-drivers`. |
-| `src/kma/` | Cargador KMA M0-M3: `mod.rs` (constantes/layout), `error.rs` (errores/reports), `exports.rs` (keyring/exports), `quotas.rs` (límites), `registry.rs` (dependencias/refcount/generaciones/cuotas), `stats.rs` (stats/eventos/log), `loader.rs` (slots de 1 GiB, W^X, teardown, `run` one-shot) y `manager.rs` (`KmaManager`: carga/descarga persistente, rollback e instrumentación). | **[TCB crítico]** No reimplementa el parser ni el plan de imagen (viven en `kma_image.rs`). Verifica firma Ed25519/keyring/revocación e imports versionados antes de mapear. Cada módulo usa un slot de 1 GiB dentro del PML4 288; la descarga con refcount/quiescencia está probada en host con mocks, pero la quiescencia SMP real/TLB shootdown sigue pendiente de hardware/SMP; `kernel/src/kma.rs` ya usa `KmaManager` en el arranque. Los `unsafe` de copia/llamada tienen `// SAFETY:`. |
-| `src/kma_image.rs` | Plan de páginas por sección con base configurable y cuota de páginas, copia de `.text`/`.rodata`/`.data`/`.bss`/`.kma.meta`, aplicación de `R_X86_64_*` locales y validación de `kma_module`. | **Host-testeable**; solo usa `alloc`, `core` y `repos/kernel-libs/kma`. No toca page tables, CR3 ni ejecuta código del módulo. |
-| `src/error.rs` | `KernelError` y `KernelResult`; mapeo a `errno` de Linux. | Contrato de errores del TCB; `NotSupported` no debe ocultarse como éxito. |
+| `src/kma/` | Cargador KMA M0-M3: `mod.rs` (constantes/layout), `error.rs` (errores/reports), `exports.rs` (keyring/exports), `quotas.rs` (límites), `registry.rs` (dependencias/refcount/generaciones/cuotas), `stats.rs` (stats/eventos/log), `loader.rs` (slots de 1 GiB, W^X, teardown, `run` one-shot) y `manager.rs` (`KmaManager`: carga/descarga persistente, rollback e instrumentación). | **[TCB crítico]** No reimplementa el parser ni el plan de imagen (viven en `kma_image.rs`). Verifica firma Ed25519/keyring/revocación e imports versionados antes de mapear. Cada módulo usa un slot de 1 GiB dentro del PML4 288; la descarga con refcount/quiescencia está probada en host con mocks, pero la quiescencia SMP real/TLB shootdown sigue pendiente de hardware/SMP; `repos/services/src/kma.rs` (reexportado por `kernel`) ya usa `KmaManager` en el arranque. Los `unsafe` de copia/llamada tienen `// SAFETY:`. |
+| `src/kma_image.rs` | Plan de páginas por sección con base configurable y cuota de páginas, copia de `.text`/`.rodata`/`.data`/`.bss`/`.kma.meta`, aplicación de `R_X86_64_*` locales y validación de `kma_module`. | **Host-testeable**; solo usa `alloc`, `core` y `repos/libs/kma`. No toca page tables, CR3 ni ejecuta código del módulo. |
+| `src/error.rs` | Re-exporta `KernelError`/`KernelResult` como alias de `kavrion_abi::error::{KvError, KvResult}`; estados de error propios de KNA-1, sin `errno` Linux ni mapeo POSIX. | Contrato neutral de errores del TCB compartido con servicios y personalidades; `NotSupported` no debe ocultarse como éxito. La traducción a `-errno` pertenece exclusivamente a `abi-linux`. |
 
 ## 3. Mapa de módulos y dependencias internas
 
@@ -181,7 +185,7 @@ lib.rs
 ├── console.rs -> (trait)
 ├── kma/ -> kma (crate), kma_image, paging, mem, user_space, frame, error
 ├── kma_image.rs -> kma (constantes/errores), mem
-├── error.rs -> kernel-abi
+├── error.rs -> kavrion-abi (KvError/KvResult como KernelError/KernelResult)
 └── pe.rs -> (parser)
 ```
 
@@ -191,8 +195,9 @@ Reglas:
   de detalles internos de `arch` más allá de la fachada pública.
 - `paging`/`frame`/`dma` no dependen de `arch`; reciben direcciones y frames.
 - `kernel-core` no depende de `kernel`, `kernel-fs`, `kernel-net`,
-  `kernel-drivers` ni `kernel-gfx`; sin ciclos. `kma` es una librería pura del
-  workspace (`repos/kernel-libs/kma`), no un servicio.
+  `kernel-drivers` ni `kernel-gfx`; sin ciclos. Tampoco depende de
+  `kernel-abi`, `abi-linux` ni `abi-native`: solo de `kavrion-abi`,
+  `kernel-boot` y `kma` (librería pura del workspace en `repos/libs/kma`).
 - Los servicios no reciben tipos x86 crudos: usan `mem`, `task`, `time`,
   `sync` y los wrappers de `arch`.
 
@@ -202,7 +207,7 @@ Reglas:
 |---|---|---|
 | Nueva API del TCB | `src/<modulo>.rs` o submódulo | Añade `pub mod` en `lib.rs`, expón una API segura, documenta el contrato y añade tests de host. Si el cambio es incompatible, sube `CORE_VERSION`. |
 | Nueva primitiva de CPU/MSR | `src/cpu.rs` o `src/arch/x86_64/` | Mantén el `unsafe` encapsulado con `// SAFETY:`; en host debe ser no-op o devolver un valor documentado. Añade test si es lógica pura. |
-| Nueva entrada de interrupción/excepción | `src/arch/x86_64/{exceptions,idt,timer}.rs` | **[asm]** No dividas el stub sin tests. Actualiza `InterruptFrame` y el stub `syscall` a la vez si cambia el layout. Prueba en QEMU/OVMF desde `kernel-tests`. |
+| Nueva entrada de interrupción/excepción | `src/arch/x86_64/{exceptions,idt,timer}.rs` | **[asm]** No dividas el stub sin tests. Actualiza `InterruptFrame` y el stub `syscall` a la vez si cambia el layout. Prueba en QEMU/OVMF desde `repos/tests`. |
 | Nuevo syscall entry o cambio de frame | `src/arch/x86_64/syscall.rs` | Mantén el ABI Linux (`rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`) y el retorno por `iretq`. Añade tests de `read/write/reset_frame` en host y smoke de guest. |
 | Nuevo backend de page tables | `src/paging.rs` | Implementa `PageTableMemory`/`FrameSource`; no metas `unsafe` en el builder. Si el archivo crece, divide primero en `paging/`. |
 | Nuevo allocator de frames | `src/frame.rs` o módulo nuevo | Implementa la misma contabilidad (`free_frames`, `reserve_range`, runs contiguos) y añade tests de borde (cero, sin espacio, cruce de palabra, primer MiB). |
@@ -230,18 +235,31 @@ Checklist para tocar el TCB:
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests` o en submódulos de `tests/` (p. ej.
   `src/kma/tests/`). Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 209 tests. Por archivo: `paging` 21, `user_space` 19,
-  `syscall` 16, `frame` 12, `fb` 12, `gdt` 5, `idt` 6, `clock` 3, `time` 6,
-  `smp` 13, `mmio` 8, `kma` 41 (loader 19, manager 5, quotas 2, registry 10,
-  telemetría 1, fuzz 4), `exceptions`/`cpu`/`dma`/`fpu` 4 cada uno,
-  `apic`/`timer`/`ipi`/`msi`/`mod`/`percpu` 4 o menos y
-  `console`/`error`/`irq`/`task`/`mem`/`pe`/`sync`/`tss`/`port` 1-3 cada uno
-  (a fecha de esta revisión). `time` cubre conversiones de ciclos, saturación,
+- **Cobertura actual**: 225 tests de host en `src/` + 5 tests de arquitectura
+  en `tests/architecture.rs` (verifican el grafo de manifiestos sobre los 7
+  servicios —`kernel-core`, `kernel-fs`, `kernel-net`, `kernel-drivers`,
+  `kernel-gfx`, `kernel-libs` y `kernel-services`—, que
+  `kernel-core`/`kernel-fs`/`kernel-net` dependan de `kavrion-abi`, que
+  `kernel-drivers` dependa solo de `kernel-core`, que ninguno de los 7
+  servicios dependa de `kernel-abi`/`abi-linux`/`abi-native`, que `abi-linux`
+  solo dependa de `kavrion-abi`/`kernel-core`/`kernel-services`, que la dep
+  `abi-linux` de `kernel` sea `optional = true` y `default` contenga
+  `abi-native` sin `abi-linux`, que la feature `abi-linux` active
+  `dep:abi-linux`, que las fuentes de servicio no contengan los tokens
+  `kernel_abi`/`abi_linux`/`abi_native` y que los manifiestos sean únicos y
+  estén en el workspace). El reparto por
+  archivo del corte anterior (orientativo; el total vigente es el de arriba) es:
+  `paging` 21, `user_space` 19, `syscall` 18, `frame` 12, `fb` 12, `gdt` 5,
+  `idt` 6, `clock` 3, `time` 6, `smp` 13, `mmio` 8, `kma` 41 (loader 19,
+  manager 5, quotas 2, registry 10, telemetría 1, fuzz 4),
+  `exceptions`/`cpu`/`dma`/`fpu` 4 cada uno, `apic`/`timer`/`ipi`/`msi`/`mod`/
+  `percpu` 4 o menos y `console`/`error`/`irq`/`task`/`mem`/`pe`/`sync`/`tss`/
+  `port` 1-3 cada uno (a fecha de esta revisión). `time` cubre conversiones de ciclos, saturación,
   frecuencia y wrap; `clock` cubre muestras TSC puras, rechazo de muestras
   vacías/implausibles y el comportamiento host sin calibración; `kma` cubre
   además lifecycle M3, W^X/teardown con mocks, cuotas, telemetría y fuzzing
   determinista de host.
-- **Smokes de guest**: en `kernel-tests` (boot, KMA-M0/M2, timer/preempt, FPU,
+- **Smokes de guest**: en `repos/tests` (boot, KMA-M0/M2, timer/preempt, FPU,
   señales, `mmap` file-backed con pins compartidos, job control, PTY, virtio,
   ext4 y overlay). Este repo no lanza QEMU.
 - Los tests de host no ejecutan `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni
@@ -257,13 +275,15 @@ Checklist para tocar el TCB:
 ## 7. Qué no debe entrar en este repo
 
 - Política de scheduler, VFS, red, drivers, gfx o syscalls de servicio: van a
-  `kernel` y sus crates de servicio.
-- Structs/constantes ABI de Linux: `kernel-abi`; contrato de arranque:
-  `kernel-boot`.
+  `kernel-services` (`repos/services`), `kernel` y los crates de servicio
+  (`kernel-fs`, `kernel-net`, `kernel-drivers`, `kernel-gfx`).
+- Contrato neutral y primitivas compartidas: `kavrion-abi` (`repos/abi`).
+  Structs/constantes/errno de Linux: `abi-linux` (`repos/abi-linux`), fuera de
+  este crate y fuera de los servicios. Contrato de arranque: `kernel-boot`.
 - Parsers reutilizables (cpio, ELF, ext4, AML, virtqueue): `kernel-libs` o
   `libs/`.
-- Crates externos: `kernel-core` solo depende de `kernel-abi`/`kernel-boot` y
-  de la librería pura del workspace `repos/kernel-libs/kma`.
+- Crates externos: `kernel-core` solo depende de `kavrion-abi`/`kernel-boot` y
+  de la librería pura del workspace `repos/libs/kma`.
 - `static mut`, estado global nuevo sin ciclo de vida, `unwrap`/`expect` fuera
   de tests y `todo!`/`unimplemented!`.
 - `unsafe` fuera del TCB: este crate es el TCB, pero cada bloque debe tener su
@@ -297,5 +317,11 @@ Checklist para tocar el TCB:
   `arch::monotonic_duration` para `CLOCK_MONOTONIC`/`CLOCK_REALTIME`, uptime y
   timestamps en lugar de `timer::ticks()`. Los deadlines de scheduling y
   `poll`/`timerfd` siguen en ticks LAPIC hasta calibrar también el tick.
+- Los tests de `tests/architecture.rs` son un ratchet de frontera: si
+  cualquiera de los 7 servicios (incluido `kernel-services`) empieza a depender
+  de `kernel-abi`, `abi-linux` o `abi-native`, o importa
+  `kernel_abi`/`abi_linux`/`abi_native`, si `abi-linux` depende hacia fuera, o
+  si `kernel` deja de declarar `abi-linux` como opcional o lo activa en default,
+  la suite falla. Mantén el grafo de `Cargo.toml` y este documento alineados.
 - La documentación de este archivo debe actualizarse en el mismo bloque que
   cree o mueva un módulo; si no, el bloque no está terminado.

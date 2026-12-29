@@ -24,6 +24,21 @@ este archivo solo indexa y no repite firmas ni tablas de bits.
 - `estructura.md` describe el árbol de `src/`, la responsabilidad por archivo y
   dónde añadir código.
 
+## Contrato neutral y errores
+
+`kernel-core` (`repos/core`) depende de `kavrion-abi` (`repos/abi`) y
+`kernel-boot`; no depende de `kernel-abi`, `abi-linux` ni `abi-native`. Su
+error neutral es `KvError`/`KvResult` de `kavrion-abi`, reexportado como
+`KernelError`/`KernelResult` en `src/error.rs`, con estados propios KNA-1 y sin
+`errno` Linux. La traducción a `-errno` vive exclusivamente en la capa opcional
+`abi-linux`. Los 5 tests de `repos/core/tests/architecture.rs` fijan el grafo
+sobre los 7 servicios (incluido `kernel-services`), comprueban que `abi-linux`
+solo depende hacia dentro (`kavrion-abi`, `kernel-core`, `kernel-services`), que
+la dependencia `abi-linux` de `kernel` es `optional = true`, que `default`
+contiene `abi-native` y no `abi-linux`, que la feature `abi-linux` activa
+`dep:abi-linux`, y prohíben los tokens `kernel_abi`/`abi_linux`/`abi_native` en
+las fuentes de los servicios.
+
 ## Convenciones
 
 - Documentación en español; identificadores y comentarios técnicos en inglés.

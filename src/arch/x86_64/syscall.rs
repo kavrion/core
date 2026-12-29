@@ -1,7 +1,7 @@
 //! System call entry: native `syscall` plus the legacy `int 0x80` bridge.
 //!
-//! The native path follows the Linux x86_64 ABI: the number is in `rax`, the
-//! arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, and the result is
+//! The native path uses the x86_64 syscall convention: the number is in `rax`,
+//! the arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, and the result is
 //! returned in `rax`. [`init`] prepares the per-CPU GS area, the static kernel
 //! stack, and (on bare metal) programs the MSRs used by the entry stub.
 //!
@@ -11,19 +11,19 @@
 //! instead of aliasing them with RIP/RFLAGS as `sysret` did, which is the
 //! prerequisite for timer preemption.
 //!
-//! The `int 0x80` gate is kept for the L0 fixture. It calls the same registered
-//! handler with the i386-style registers (`rax` = number, `rbx`/`rcx`/`rdx` =
-//! arguments) and falls back to the original console behavior when no handler
-//! has been registered.
+//! The `int 0x80` gate is a minimal bridge. It first consults an optional
+//! ABI-personality hook; without one, it calls the registered handler with the
+//! i386-style registers (`rax` = number, `rbx`/`rcx`/`rdx` = arguments). With
+//! neither a hook nor a handler, the bridge writes the neutral
+//! [`KernelError::NotSupported`] status to `rax`.
 
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use kernel_abi::Errno;
-
 use super::exceptions::InterruptFrame;
 use super::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use crate::KernelError;
 use crate::sync::{Once, SpinLock};
 
 /// Start of the low user virtual window.
@@ -39,10 +39,6 @@ pub const USER_BASE: u64 = 0x0040_0000;
 /// for PIE/anonymous mappings.
 pub const USER_LIMIT: u64 = 0x4000_0000;
 
-pub const SYS_READ: u64 = 0;
-pub const SYS_WRITE: u64 = 1;
-pub const SYS_EXIT: u64 = 60;
-
 /// Size of the static kernel stack used by the native syscall entry.
 pub const SYSCALL_STACK_SIZE: usize = 16 * 1024;
 
@@ -56,7 +52,7 @@ pub const STAR_VALUE: u64 = (0x10 << 48) | (0x08 << 32);
 
 /// `FMASK` value programmed on bare metal.
 ///
-/// This is the mask used by Linux-style x86_64 syscall setup (`0x257fd5`). It
+/// This is the mask used by standard x86_64 syscall setup (`0x257fd5`). It
 /// clears TF, IF, DF, IOPL, NT, RF, AC and ID on entry, so the kernel starts
 /// with interrupts and the trap/direction flags masked. Bits that are not
 /// defined by the ABI are harmless in `FMASK`: the CPU only clears them.
@@ -77,11 +73,17 @@ pub type SyscallHandler = fn(u64, u64, u64, u64, u64, u64, u64) -> i64;
 /// frame lets the scheduler switch tasks before `iretq`.
 pub type SyscallExitHook = fn(*mut InterruptFrame) -> *mut InterruptFrame;
 
+/// Signature of the ABI-personality hook invoked by the `int 0x80` bridge.
+pub type Int80Hook = fn(&mut InterruptFrame);
+
 /// Registered handler; zero means "none".
 static HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 /// Registered exit hook; zero means identity.
 static EXIT_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Registered `int 0x80` personality hook; zero means "none".
+static INT80_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 /// Frame currently inside the dispatcher; zero outside a syscall.
 static CURRENT_FRAME: AtomicUsize = AtomicUsize::new(0);
@@ -101,6 +103,22 @@ pub fn set_handler(handler: SyscallHandler) {
 /// identity: the native entry resumes from the frame it built.
 pub fn set_exit_hook(hook: SyscallExitHook) {
     EXIT_HOOK.store(hook as usize, Ordering::Release);
+}
+
+/// Register the ABI-personality hook invoked by [`dispatch_int80`].
+///
+/// The hook receives the saved interrupt frame and may update it in place.
+/// Passing a function pointer replaces any previous hook.
+pub fn set_int80_hook(hook: Int80Hook) {
+    INT80_HOOK.store(hook as usize, Ordering::Release);
+}
+
+/// Remove the `int 0x80` personality hook.
+///
+/// After clearing, [`dispatch_int80`] falls back to the registered syscall
+/// handler, or to the neutral error status when no handler is registered.
+pub fn clear_int80_hook() {
+    INT80_HOOK.store(0, Ordering::Release);
 }
 
 /// Frame being dispatched, or `None` outside the native syscall entry.
@@ -316,7 +334,7 @@ pub unsafe extern "sysv64" fn x86_64_syscall_dispatch(
         let current = unsafe { &mut *frame };
         let result = match call_registered(current.number(), current.args()) {
             Some(result) => result,
-            None => Errno::ENOSYS.as_i64(),
+            None => KernelError::NotSupported.as_status(),
         };
         current.set_result(result);
     }
@@ -470,129 +488,35 @@ pub fn reset_frame_for_exec(frame: *mut InterruptFrame, entry: u64, stack_top: u
     true
 }
 
-/// Legacy `int 0x80` bridge for the L0 fixture.
+/// Minimal `int 0x80` bridge.
 ///
-/// The handler receives (`rax`, `rbx`, `rcx`, `rdx`, 0, 0, 0) and the result
-/// is written back to `rax`. Without a registered handler the original console
-/// syscalls keep working.
+/// When an ABI-personality hook is registered through [`set_int80_hook`], it is
+/// invoked with the frame and owns the result. Otherwise the syscall handler
+/// receives (`rax`, `rbx`, `rcx`, `rdx`, 0, 0, 0) and the result is written to
+/// `rax`. With neither registered, `rax` receives the neutral
+/// [`KernelError::NotSupported`] status.
 pub fn dispatch_int80(frame: &mut InterruptFrame) {
+    let raw_hook = INT80_HOOK.load(Ordering::Acquire);
+    if raw_hook != 0 {
+        // SAFETY: only `set_int80_hook` writes this atomic and it always stores
+        // a valid `Int80Hook` converted from a function pointer. The acquire
+        // load pairs with the release store, so the pointed-to code is visible.
+        let hook: Int80Hook = unsafe { core::mem::transmute(raw_hook) };
+        hook(frame);
+        return;
+    }
+
     let args = [frame.rbx, frame.rcx, frame.rdx, 0, 0, 0];
     match call_registered(frame.rax, args) {
         Some(result) => frame.rax = result as u64,
-        None => legacy_int80(frame),
-    }
-}
-
-fn legacy_int80(frame: &mut InterruptFrame) {
-    match frame.rax {
-        SYS_READ => {
-            let fd = frame.rbx;
-            let ptr = frame.rcx;
-            let len = frame.rdx as usize;
-            if fd != 0 {
-                frame.rax = Errno::EBADF.as_i64() as u64;
-                return;
-            }
-            if len == 0 {
-                frame.rax = 0;
-                return;
-            }
-            let Some(buffer) = user_slice_mut(ptr, len) else {
-                frame.rax = Errno::EFAULT.as_i64() as u64;
-                return;
-            };
-            let byte = serial_read();
-            buffer[0] = byte;
-            frame.rax = 1;
-        }
-        SYS_WRITE => {
-            let fd = frame.rbx;
-            let ptr = frame.rcx;
-            let len = frame.rdx as usize;
-            if fd != 1 && fd != 2 {
-                frame.rax = Errno::EBADF.as_i64() as u64;
-                return;
-            }
-            match user_slice(ptr, len) {
-                Some(bytes) => {
-                    serial_write(bytes);
-                    frame.rax = len as u64;
-                }
-                None => frame.rax = Errno::EFAULT.as_i64() as u64,
-            }
-        }
-        SYS_EXIT => halt(),
-        _ => frame.rax = Errno::ENOSYS.as_i64() as u64,
-    }
-}
-
-fn user_slice(ptr: u64, len: usize) -> Option<&'static [u8]> {
-    let end = ptr.checked_add(len as u64)?;
-    if !(USER_BASE..USER_LIMIT).contains(&ptr) || end > USER_LIMIT || len == 0 {
-        return None;
-    }
-    // SAFETY: the pointer is inside the mapped user window and the length was
-    // bounds-checked. The user pages remain mapped for the process lifetime.
-    Some(unsafe { core::slice::from_raw_parts(ptr as *const u8, len) })
-}
-
-fn user_slice_mut(ptr: u64, len: usize) -> Option<&'static mut [u8]> {
-    let end = ptr.checked_add(len as u64)?;
-    if !(USER_BASE..USER_LIMIT).contains(&ptr) || end > USER_LIMIT || len == 0 {
-        return None;
-    }
-    // SAFETY: the pointer is inside the mapped user window and the length was
-    // bounds-checked. The user pages remain mapped for the process lifetime.
-    Some(unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, len) })
-}
-
-fn serial_read() -> u8 {
-    loop {
-        let status: u8;
-        // SAFETY: COM1 LSR is a read-only UART register.
-        unsafe {
-            core::arch::asm!(
-                "in al, dx",
-                in("dx") 0x3fdu16,
-                out("al") status,
-                options(nomem, nostack, preserves_flags)
-            );
-        }
-        if status & 1 != 0 {
-            let byte: u8;
-            // SAFETY: data is ready in the COM1 receive register.
-            unsafe {
-                core::arch::asm!(
-                    "in al, dx",
-                    in("dx") 0x3f8u16,
-                    out("al") byte,
-                    options(nomem, nostack, preserves_flags)
-                );
-            }
-            return byte;
-        }
-        core::hint::spin_loop();
-    }
-}
-
-fn serial_write(bytes: &[u8]) {
-    for &byte in bytes {
-        // SAFETY: COM1 is the kernel debug console in L0.
-        unsafe {
-            core::arch::asm!(
-                "out dx, al",
-                in("dx") 0x3f8u16,
-                in("al") byte,
-                options(nomem, nostack, preserves_flags)
-            );
-        }
+        None => frame.rax = KernelError::NotSupported.as_status() as u64,
     }
 }
 
 fn halt() -> ! {
     #[cfg(all(target_arch = "x86_64", not(test)))]
     loop {
-        // SAFETY: ending a user process parks the CPU with interrupts masked.
+        // SAFETY: a null frame parks the CPU with interrupts masked.
         unsafe {
             core::arch::asm!("cli", "hlt", options(nomem, nostack));
         }
@@ -619,10 +543,6 @@ x86_64_syscall_entry:
     pushfq
     or qword ptr [rsp], 0x40000
     popfq
-
-    /* Save the user FPU/SSE state before any Rust code can use SSE. The
-       destination is a 16-byte aligned image in .bss; no GPR is touched. */
-    fxsave [rip + fpu_user_scratch]
 
     /* Build the canonical InterruptFrame, highest address first:
        ss, rsp, rflags, cs, rip, error, vector, rax, rbx, rcx, rdx, rsi,
@@ -651,6 +571,19 @@ x86_64_syscall_entry:
     push r13
     push r14
     push r15
+
+    /* Save the user FPU/SSE/AVX state before any Rust code can use SSE.
+       The destination is a 64-byte aligned image in .bss. This runs after
+       the GPRs are on the stack because selecting XSAVE uses EAX/EDX. */
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 1f
+    xor edx, edx
+    xsave [rip + fpu_user_scratch]
+    jmp 2f
+1:
+    fxsave [rip + fpu_user_scratch]
+2:
 
     mov rdi, rsp
     call x86_64_syscall_dispatch
@@ -767,11 +700,18 @@ mod tests {
     static HOOK_FRAME: AtomicUsize = AtomicUsize::new(0);
     static HOOK_ARG: AtomicUsize = AtomicUsize::new(0);
     static PROBE_FRAME: AtomicUsize = AtomicUsize::new(0);
+    static INT80_PROBE_FRAME: AtomicUsize = AtomicUsize::new(0);
 
     fn reset_globals() {
         HANDLER.store(0, Ordering::Release);
         EXIT_HOOK.store(0, Ordering::Release);
+        INT80_HOOK.store(0, Ordering::Release);
         CURRENT_FRAME.store(0, Ordering::Release);
+    }
+
+    fn int80_probe_hook(frame: &mut InterruptFrame) {
+        INT80_PROBE_FRAME.store(frame as *mut InterruptFrame as usize, Ordering::Release);
+        frame.rax = 0x5a;
     }
 
     fn sum_handler(nr: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> i64 {
@@ -856,8 +796,9 @@ mod tests {
         assert_eq!(frame.user_rsp(), 0x007f_0000);
         assert!(frame.is_user());
 
-        frame.set_result(Errno::ENOSYS.as_i64());
-        assert_eq!(frame.rax, (-38i64) as u64);
+        let neutral = KernelError::NotSupported.as_status();
+        frame.set_result(neutral);
+        assert_eq!(frame.rax, neutral as u64);
     }
 
     #[test]
@@ -909,11 +850,11 @@ mod tests {
         let _guard = TEST_LOCK.lock();
         reset_globals();
 
-        // Without a handler both paths report ENOSYS.
+        // Without a handler the bridge reports the neutral error status.
         let mut int80 = zeroed_frame();
         int80.rax = 0xdead;
         dispatch_int80(&mut int80);
-        assert_eq!(int80.rax as i64, Errno::ENOSYS.as_i64());
+        assert_eq!(int80.rax as i64, KernelError::NotSupported.as_status());
 
         set_handler(sum_handler);
 
@@ -954,6 +895,50 @@ mod tests {
     }
 
     #[test]
+    fn int80_hook_receives_the_frame() {
+        let _guard = TEST_LOCK.lock();
+        reset_globals();
+        INT80_PROBE_FRAME.store(0, Ordering::Release);
+
+        // A registered hook takes precedence over the generic handler.
+        set_handler(sum_handler);
+        set_int80_hook(int80_probe_hook);
+
+        let mut frame = zeroed_frame();
+        frame.rax = 1;
+        frame.rbx = 2;
+        frame.rcx = 3;
+        frame.rdx = 4;
+        dispatch_int80(&mut frame);
+        assert_eq!(
+            INT80_PROBE_FRAME.load(Ordering::Acquire),
+            &mut frame as *mut InterruptFrame as usize
+        );
+        assert_eq!(frame.rax, 0x5a);
+
+        // Clearing the hook restores dispatch through the registered handler.
+        clear_int80_hook();
+        frame.rax = 1;
+        dispatch_int80(&mut frame);
+        assert_eq!(frame.rax, 10);
+
+        reset_globals();
+    }
+
+    #[test]
+    fn int80_without_hook_or_handler_is_neutral() {
+        let _guard = TEST_LOCK.lock();
+        reset_globals();
+
+        let mut frame = zeroed_frame();
+        frame.rax = 0xdead;
+        dispatch_int80(&mut frame);
+        assert_eq!(frame.rax as i64, KernelError::NotSupported.as_status());
+
+        reset_globals();
+    }
+
+    #[test]
     fn default_exit_hook_is_identity() {
         let _guard = TEST_LOCK.lock();
         reset_globals();
@@ -965,7 +950,7 @@ mod tests {
         // and stays alive for the duration of the call.
         let returned = unsafe { x86_64_syscall_dispatch(&mut frame) };
         assert_eq!(returned, &mut frame as *mut InterruptFrame);
-        assert_eq!(frame.rax as i64, Errno::ENOSYS.as_i64());
+        assert_eq!(frame.rax as i64, KernelError::NotSupported.as_status());
         assert!(current_frame().is_none());
 
         reset_globals();
@@ -998,7 +983,7 @@ mod tests {
             HOOK_ARG.load(Ordering::Acquire),
             &mut frame as *mut InterruptFrame as usize
         );
-        assert_eq!(frame.rax as i64, Errno::ENOSYS.as_i64());
+        assert_eq!(frame.rax as i64, KernelError::NotSupported.as_status());
         assert!(current_frame().is_none());
 
         reset_globals();
@@ -1038,8 +1023,9 @@ mod tests {
         frame.rflags = 0x202;
         frame.rsp = 0x007f_0000;
 
-        set_frame_result(&mut frame, Errno::ENOSYS.as_i64());
-        assert_eq!(frame.rax, (-38i64) as u64);
+        let neutral = KernelError::NotSupported.as_status();
+        set_frame_result(&mut frame, neutral);
+        assert_eq!(frame.rax, neutral as u64);
         set_frame_result(core::ptr::null_mut(), 0);
     }
 

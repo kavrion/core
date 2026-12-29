@@ -71,13 +71,11 @@ impl DmaBuffer {
 #[cfg(all(target_arch = "x86_64", not(test)))]
 fn zero_identity(frame: Frame, len: usize) {
     let base = frame.start().get() as *mut u8;
-    for offset in 0..len {
-        // SAFETY: the identity map covers all Conventional RAM and the
-        // allocator only returns frames above the reserved low 1 MiB, so
-        // `[base, base + len)` is valid writable RAM owned by this buffer.
-        unsafe {
-            core::ptr::write_volatile(base.add(offset), 0);
-        }
+    // SAFETY: the identity map covers all Conventional RAM and the allocator
+    // only returns frames above the reserved low 1 MiB, so `[base, base + len)`
+    // is valid writable RAM owned by this buffer.
+    unsafe {
+        core::ptr::write_bytes(base, 0, len);
     }
     fence(Ordering::SeqCst);
 }
@@ -188,35 +186,41 @@ impl DmaBuffer {
         self.read_bytes(offset, data)
     }
 
-    /// Volatile read of `data.len()` bytes at `offset`.
+    /// Copy device-written bytes from the buffer at `offset` into `data`.
+    ///
+    /// The caller must ensure the device has quiesced before reading. A bulk
+    /// copy is used instead of per-byte volatile accesses so virtio block/GPU
+    /// payloads stay fast; ordering fences separate device traffic from CPU
+    /// access.
     pub fn read_bytes(&self, offset: usize, data: &mut [u8]) -> Option<()> {
         let end = offset.checked_add(data.len())?;
         if end > self.len {
             return None;
         }
         fence(Ordering::SeqCst);
-        for (index, byte) in data.iter_mut().enumerate() {
-            // SAFETY: `offset + index` is inside the buffer for every element,
-            // and the identity map backs the buffer with valid RAM.
-            *byte = unsafe { core::ptr::read_volatile(self.base().add(offset + index)) };
+        // SAFETY: the range `[offset, end)` is inside the buffer backed by the
+        // identity map, and `data` is a distinct caller-owned slice.
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.base().add(offset), data.as_mut_ptr(), data.len());
         }
         fence(Ordering::SeqCst);
         Some(())
     }
 
-    /// Volatile write of `data` at `offset`.
+    /// Copy `data` into the buffer at `offset` before handing it to a device.
+    ///
+    /// The caller must ensure the device is not reading the buffer while the
+    /// copy runs. Ordering fences bracket the copy for the DMA hand-off.
     pub fn write_bytes(&mut self, offset: usize, data: &[u8]) -> Option<()> {
         let end = offset.checked_add(data.len())?;
         if end > self.len {
             return None;
         }
         fence(Ordering::SeqCst);
-        for (index, byte) in data.iter().copied().enumerate() {
-            // SAFETY: `offset + index` is inside the buffer for every element,
-            // and the identity map backs the buffer with valid writable RAM.
-            unsafe {
-                core::ptr::write_volatile(self.base().add(offset + index), byte);
-            }
+        // SAFETY: the range `[offset, end)` is inside the buffer backed by the
+        // identity map, and `data` is a distinct caller-owned slice.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), self.base().add(offset), data.len());
         }
         fence(Ordering::SeqCst);
         Some(())

@@ -28,9 +28,11 @@ page walk por PTE. La página de fault de ring 3 se entrega como `SIGSEGV` a
 través de `exceptions::set_page_fault_hook`; un fault de ring 0 sigue siendo
 diagnóstico y `halt`.
 
-La puerta `int 0x80` se conserva como compatibilidad para el fixture L0: usa
-el mismo handler con `rax`/`rbx`/`rcx`/`rdx` y, si no hay handler registrado,
-mantiene el comportamiento heredado de consola. También retorna por `iretq`.
+La puerta `int 0x80` se conserva como puente mínimo neutral sin lógica Linux:
+`set_int80_hook`/`clear_int80_hook` (`Int80Hook = fn(&mut InterruptFrame)`)
+delegan en la personalidad ABI; sin hook, llama al handler registrado con
+`rax`/`rbx`/`rcx`/`rdx`; sin ninguno de los dos, escribe
+`KernelError::NotSupported.as_status()` en `rax`. También retorna por `iretq`.
 
 ## Excepciones, timer y salida de syscall
 
@@ -64,11 +66,11 @@ Para que `kernel` no necesite `unsafe`, el módulo expone además:
   `kernel_stack_top()`, `child_stack_top(index)` y `CHILD_STACK_*`: tamaño del
   frame (176 bytes) y pilas de kernel (estática de 16 KiB para el slot 0 y pool
   fijo de 31 pilas hijas de 16 KiB para los slots 1..=31;
-  `CHILD_STACK_PROCESS_LIMIT = 256`, en sync con `MAX_PROCESSES = 256` de
-  `kernel`). El frame ya no se copia a la pila hija; se guarda por valor en la
-  tabla de procesos. El scheduler de `kernel` da a los 256 slots pilas propias
-  de 128 KiB en el heap (asignadas bajo demanda) y usa este pool estático solo
-  como respaldo temprano.
+  `CHILD_STACK_PROCESS_LIMIT = 256` para el pool temprano fijo; el scheduler de
+  `kernel-services` usa `MAX_PROCESSES = 2048`). El frame ya no se copia a la
+  pila hija; se guarda por valor en la tabla de procesos. El scheduler de
+  `kernel-services` da a los 2048 slots pilas propias de 128 KiB en el heap
+  (asignadas bajo demanda) y usa este pool estático solo como respaldo temprano.
 
 `arch::set_syscall_exit_hook`, `arch::set_timer_hook`,
 `arch::syscall_stack_top` y `arch::set_kernel_stack` son los wrappers públicos.

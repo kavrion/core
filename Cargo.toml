@@ -11,6 +11,6 @@ description = "kernel trusted core: arch, memory, IRQ, sync, CPU and time"
 host-test = []
 
 [dependencies]
-kernel-abi = { path = "../kernel-abi" }
-kernel-boot = { path = "../kernel-boot" }
-kma = { path = "../kernel-libs/kma" }
+kavrion-abi = { path = "../abi" }
+kernel-boot = { path = "../boot" }
+kma = { path = "../libs/kma" }

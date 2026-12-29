@@ -273,9 +273,23 @@ isr_common:
     mov rcx, [rsp + 144]
     test cl, 3
     jz 1f
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 6f
+    xor edx, edx
+    xsave [rip + fpu_user_scratch]
+    jmp 2f
+6:
     fxsave [rip + fpu_user_scratch]
     jmp 2f
 1:
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 7f
+    xor edx, edx
+    xsave [rip + fpu_kernel_scratch]
+    jmp 2f
+7:
     fxsave [rip + fpu_kernel_scratch]
 2:
 
@@ -297,9 +311,23 @@ isr_common:
     je 4f
     jmp 5f
 3:
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 8f
+    xor edx, edx
+    xrstor [rip + fpu_kernel_scratch]
+    jmp 5f
+8:
     fxrstor [rip + fpu_kernel_scratch]
     jmp 5f
 4:
+    mov eax, dword ptr [rip + fpu_xcr0]
+    test eax, eax
+    jz 9f
+    xor edx, edx
+    xrstor [rip + fpu_user_scratch]
+    jmp 5f
+9:
     fxrstor [rip + fpu_user_scratch]
 5:
     pop r15

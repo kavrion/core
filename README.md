@@ -4,10 +4,17 @@ Núcleo de confianza (TCB) de kernel: el crate donde el `unsafe` es estructural,
 pequeño y auditable; `kernel` conserva algunos wrappers de init/userland como
 deuda documentada con `// SAFETY:`.
 
-Estado: F0 completo; F1 y F2 sobre esa base; F2.1 cerrado en `kernel` con page
-cache compartida y job control de PTY; KMA-M0..M3 implementados y `KmaManager`
-integrado en el arranque; reloj monótono TSC calibrado con PIT (IF=0). 209
-tests de host.
+Estado: F0 completo; F1 y F2 sobre esa base; F2.1 cerrado en `kernel-services`
+con page cache compartida y job control de PTY; KMA-M0..M3 implementados y
+`KmaManager` integrado en el arranque; reloj monótono TSC calibrado con PIT
+(IF=0). Repositorio `repos/core` (package `kernel-core`), con dependencia
+neutral `kavrion-abi` (`repos/abi`) y error `KvError`/`KvResult` (alias
+`KernelError`/`KernelResult`), sin `errno` Linux. 225 tests de host en `src/` +
+5 tests de arquitectura en `tests/architecture.rs` (grafo de los 7 servicios
+incluido `kernel-services`, dep opcional `abi-linux` de `kernel` y features
+default `abi-native` sin `abi-linux`). El puente `int 0x80` es neutral:
+`set_int80_hook`/`clear_int80_hook` (`Int80Hook = fn(&mut InterruptFrame)`) y
+fallback `KernelError::NotSupported.as_status()`.
 
 | Página | Contenido |
 |---|---|
@@ -23,4 +30,4 @@ tests de host.
 
 Licencia: doble GPL-3.0-or-later o comercial Kavrion - X - Xscriptor. Ver `LICENSE`, `LICENSE-GPL-3.0` y `COMMERCIAL.md`.
 
-Workspace: parte del workspace Kavrion; los crates entre repos usan dependencias `path` hermanas (`../kernel-*`).
+Workspace: parte del workspace Kavrion; los crates entre repos usan dependencias `path` hermanas (`../abi`, `../boot`, `../core`, ...) y los packages `kernel-*` conservan su nombre.

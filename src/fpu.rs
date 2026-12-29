@@ -1,14 +1,11 @@
-//! Per-task x87/SSE context using FXSAVE/FXRSTOR.
+//! Per-task x87/SSE/AVX context using FXSAVE/FXRSTOR or XSAVE/XRSTOR.
 //!
-//! Every task owns a 512-byte [`FpuState`] image. On an entry from ring 3 the
-//! assembly stubs store the live state in a scratch image before any Rust code
-//! can use SSE; the scheduler copies that image into the task's state and
-//! restores the state of the task that will resume. Ring-0 interrupts use a
-//! second scratch image so the kernel's own SSE state survives the handler.
-//!
-//! AVX/XSAVE is deliberately not supported: [`init`] clears `CR4.OSXSAVE`, so
-//! an AVX instruction faults instead of silently losing the upper halves of
-//! the YMM registers. FXSAVE covers x87 and the 16 XMM registers only.
+//! Every task owns an 832-byte [`FpuState`] image (x87 + SSE legacy area,
+//! XSAVE header and AVX YMM upper halves). [`init`] enables `CR4.OSXSAVE` and
+//! XCR0 bits 0..2 when the CPU supports XSAVE/AVX, and the entry stubs,
+//! scheduler copies and restores use the matching XSAVE/XRSTOR instructions;
+//! older CPUs without AVX fall back to FXSAVE/FXRSTOR. Ring-0 interrupts use a
+//! second scratch image so the kernel's own state survives the handler.
 //!
 //! The scratch images are defined in `.bss` by the [`global_asm!`] block at the
 //! bottom of this module with the symbols `fpu_user_scratch` and
@@ -18,8 +15,9 @@
 use core::cell::UnsafeCell;
 use core::fmt;
 
-/// Size in bytes of one FXSAVE/FXRSTOR image (x87 + SSE, no AVX).
-pub const FPU_STATE_SIZE: usize = 512;
+/// Size in bytes of one XSAVE image for x87, SSE and AVX (832 bytes,
+/// 64-byte aligned per the ISA).
+pub const FPU_STATE_SIZE: usize = 832;
 
 /// Default x87 control word (`0x037f`): all exceptions masked, 64-bit
 /// precision and round to nearest.
@@ -51,7 +49,7 @@ const fn default_image() -> [u8; FPU_STATE_SIZE] {
 /// The bytes are the architectural FXSAVE image; only `FXSAVE`/`FXRSTOR`
 /// interpret them. The 16-byte alignment is required by the ISA and lets a
 /// stack temporary be restored in place.
-#[repr(C, align(16))]
+#[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub struct FpuState {
     bytes: [u8; FPU_STATE_SIZE],
@@ -101,8 +99,8 @@ impl fmt::Debug for FpuState {
     }
 }
 
-/// One 512-byte, 16-byte aligned FXSAVE image in writable static storage.
-#[repr(C, align(16))]
+/// One 832-byte, 64-byte aligned XSAVE image in writable static storage.
+#[repr(C, align(64))]
 struct FpuScratch(UnsafeCell<[u8; FPU_STATE_SIZE]>);
 
 // SAFETY: the bytes are only touched by the entry assembly (single CPU, with
@@ -123,6 +121,29 @@ static HOST_USER_SCRATCH: FpuScratch = FpuScratch(UnsafeCell::new(default_image(
 #[cfg(all(target_arch = "x86_64", not(test)))]
 unsafe extern "C" {
     static fpu_user_scratch: FpuScratch;
+    static fpu_xcr0: core::sync::atomic::AtomicU32;
+}
+
+/// Enabled XCR0 mask (0 when AVX/XSAVE is unavailable and FXSAVE is used).
+#[cfg_attr(test, allow(dead_code))]
+fn xcr0_mask() -> u32 {
+    #[cfg(all(target_arch = "x86_64", not(test)))]
+    {
+        // SAFETY: `fpu_xcr0` is defined by the global_asm block in .data.
+        unsafe { fpu_xcr0.load(core::sync::atomic::Ordering::Relaxed) }
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(test))))]
+    {
+        0
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(test)))]
+fn set_xcr0_mask(mask: u32) {
+    // SAFETY: the symbol is writable .data storage owned by this module.
+    unsafe {
+        fpu_xcr0.store(mask, core::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Default MXCSR word loaded by [`init`] (the instruction takes memory).
@@ -150,7 +171,7 @@ fn scratch_storage() -> &'static FpuScratch {
 
 /// Address of the user scratch image, for assembly use.
 ///
-/// The pointer is valid for [`FPU_STATE_SIZE`] bytes and is aligned to 16. It
+/// The pointer is valid for [`FPU_STATE_SIZE`] bytes and is aligned to 64. It
 /// is exposed only so architecture entry code can name the buffer; callers
 /// must not dereference it while an entry stub or a save is in flight.
 pub fn scratch_ptr() -> *const u8 {
@@ -249,17 +270,28 @@ pub fn reset_scratch() {
 pub fn restore(state: &FpuState) {
     #[cfg(all(target_arch = "x86_64", not(test)))]
     {
-        // SAFETY: `state` is a live 512-byte, 16-byte aligned FXSAVE image and
-        // FXSAVE/FXRSTOR is enabled by `init` (`CR0.EM`/`TS` clear, `CR0.MP`
-        // set, `CR4.OSFXSR` set). The instruction only reads memory and
-        // rewrites the FPU/SSE registers, which the out-of-line function
-        // boundary lets the compiler treat as clobbered.
+        let mask = xcr0_mask();
+        // SAFETY: `state` is a live 832-byte, 64-byte aligned XSAVE image;
+        // `init` has enabled the matching state (XCR0) and XSAVE/XRSTOR. The
+        // instruction only reads memory and rewrites the FPU/SSE/AVX state,
+        // which the out-of-line function boundary lets the compiler treat as
+        // clobbered.
         unsafe {
-            core::arch::asm!(
-                "fxrstor [{}]",
-                in(reg) state.bytes.as_ptr(),
-                options(nostack, preserves_flags, readonly)
-            );
+            if mask != 0 {
+                core::arch::asm!(
+                    "xrstor [{}]",
+                    in(reg) state.bytes.as_ptr(),
+                    in("eax") mask,
+                    in("edx") 0u32,
+                    options(nostack, preserves_flags, readonly)
+                );
+            } else {
+                core::arch::asm!(
+                    "fxrstor [{}]",
+                    in(reg) state.bytes.as_ptr(),
+                    options(nostack, preserves_flags, readonly)
+                );
+            }
         }
     }
     #[cfg(not(all(target_arch = "x86_64", not(test))))]
@@ -271,9 +303,10 @@ pub fn restore(state: &FpuState) {
 /// Enable FXSAVE/FXRSTOR and capture the canonical default state.
 ///
 /// Clears `CR0.EM` and `CR0.TS`, sets `CR0.MP`, sets `CR4.OSFXSR` and
-/// `CR4.OSXMMEXCPT`, and clears `CR4.OSXSAVE` (AVX is not saved). Then runs
-/// `FNINIT`, loads the default MXCSR and stores the resulting image in the
-/// template used by [`default_state`]. Host builds are a no-op.
+/// `CR4.OSXMMEXCPT`, and enables `CR4.OSXSAVE`/XCR0 bits 0..2 when the CPU
+/// supports XSAVE+AVX (otherwise AVX stays disabled and FXSAVE is used). Then
+/// runs `FNINIT`, loads the default MXCSR and captures the template image used
+/// by [`default_state`]. Host builds are a no-op.
 ///
 /// Must run at CPL0 after the GDT/IDT are installed and before the first ring-3
 /// entry.
@@ -303,8 +336,44 @@ pub fn init() {
                 options(nomem, nostack, preserves_flags)
             );
             cr4 |= (1 << 9) | (1 << 10);
-            cr4 &= !(1 << 18);
+
+            // Enable XSAVE/AVX context when the CPU advertises XSAVE+AVX and
+            // the XCR0 mask supports x87, SSE and AVX. Otherwise keep
+            // CR4.OSXSAVE clear and use the FXSAVE path.
+            let leaf0 = core::arch::x86_64::__cpuid(0);
+            let leaf1 = if leaf0.eax >= 1 {
+                core::arch::x86_64::__cpuid(1)
+            } else {
+                core::arch::x86_64::CpuidResult {
+                    eax: 0,
+                    ebx: 0,
+                    ecx: 0,
+                    edx: 0,
+                }
+            };
+            let mut xcr0 = 0u32;
+            if leaf0.eax >= 0x0d && leaf1.ecx & (1 << 26) != 0 && leaf1.ecx & (1 << 28) != 0 {
+                let leafd = core::arch::x86_64::__cpuid_count(0x0d, 0);
+                if leafd.eax & 0x7 == 0x7 {
+                    xcr0 = 0x7;
+                }
+            }
+            if xcr0 != 0 {
+                cr4 |= 1 << 18;
+            } else {
+                cr4 &= !(1 << 18);
+            }
             core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
+            if xcr0 != 0 {
+                core::arch::asm!(
+                    "xsetbv",
+                    in("ecx") 0u32,
+                    in("eax") xcr0,
+                    in("edx") 0u32,
+                    options(nostack, preserves_flags)
+                );
+            }
+            set_xcr0_mask(xcr0);
 
             core::arch::asm!(
                 "fninit",
@@ -312,29 +381,47 @@ pub fn init() {
                 in(reg) core::ptr::addr_of!(DEFAULT_MXCSR_WORD).cast::<u32>(),
                 options(nostack, preserves_flags)
             );
-            core::arch::asm!(
-                "fxsave [{}]",
-                in(reg) FPU_TEMPLATE.0.get().cast::<u8>(),
-                options(nostack, preserves_flags)
-            );
+            if xcr0 != 0 {
+                core::arch::asm!(
+                    "xsave [{}]",
+                    in(reg) FPU_TEMPLATE.0.get().cast::<u8>(),
+                    in("eax") xcr0,
+                    in("edx") 0u32,
+                    options(nostack, preserves_flags)
+                );
+            } else {
+                core::arch::asm!(
+                    "fxsave [{}]",
+                    in(reg) FPU_TEMPLATE.0.get().cast::<u8>(),
+                    options(nostack, preserves_flags)
+                );
+            }
         }
     }
 }
 
-// Two 512-byte FXSAVE images for the entry stubs: user and kernel.
+// Enabled XCR0 mask and two 832-byte, 64-byte aligned XSAVE images for the
+// entry stubs: user and kernel. The mask lives in .data and is read by the
+// assembly stubs so CPUs without AVX can still use FXSAVE/FXRSTOR.
 #[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
     r#"
+    .section .data
+    .align 4
+    .global fpu_xcr0
+fpu_xcr0:
+    .long 0
+
     .section .bss
-    .align 16
+    .align 64
     .global fpu_user_scratch
 fpu_user_scratch:
-    .skip 512
+    .skip 832
 
-    .align 16
+    .align 64
     .global fpu_kernel_scratch
 fpu_kernel_scratch:
-    .skip 512
+    .skip 832
     "#
 );
 
@@ -360,10 +447,10 @@ mod tests {
     }
 
     #[test]
-    fn state_is_512_bytes_and_aligned_to_16() {
-        assert_eq!(FPU_STATE_SIZE, 512);
+    fn state_is_832_bytes_and_aligned_to_64() {
+        assert_eq!(FPU_STATE_SIZE, 832);
         assert_eq!(core::mem::size_of::<FpuState>(), FPU_STATE_SIZE);
-        assert_eq!(core::mem::align_of::<FpuState>(), 16);
+        assert_eq!(core::mem::align_of::<FpuState>(), 64);
     }
 
     #[test]
@@ -409,6 +496,6 @@ mod tests {
 
         let pointer = scratch_ptr();
         assert!(!pointer.is_null());
-        assert_eq!(pointer as usize % 16, 0);
+        assert_eq!(pointer as usize % 64, 0);
     }
 }
