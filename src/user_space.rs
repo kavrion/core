@@ -309,12 +309,13 @@ where
 /// Change the permissions of a mapped user range.
 ///
 /// `start` and `end` must be 4 KiB aligned, non-empty and fully inside one
-/// user region. `flags` must include [`PageFlags::USER`]. User mappings may
-/// be writable and executable at the same time to match the Linux ABI
-/// (libffi/ctypes/JITs); the `kernel` crate's VMA policy restricts W+X to
-/// anonymous private mappings and rejects kernel W^X in the page builder.
-/// Every page must already have a present `USER` leaf; holes, supervisor
-/// leaves and huge pages are rejected. The physical address is preserved.
+/// user region. `flags` must include [`PageFlags::USER`]. Write+execute
+/// protection is validated by the active memory policy
+/// ([`crate::policy::check_write_execute`]): the native profile rejects it,
+/// while a compatibility adapter may relax user leaves and enforce finer
+/// object-level rules in its mapping layer. Every page must already have a
+/// present `USER` leaf; holes, supervisor leaves and huge pages are rejected.
+/// The physical address is preserved.
 /// `PageFlags::USER` alone is `PROT_NONE`: the leaf stays present (so its
 /// frame remains owned) but loses `USER`, `WRITABLE` and gains `NO_EXECUTE`.
 /// No frames are allocated or freed.
@@ -330,6 +331,7 @@ pub fn protect_user_range<M: PageTableMemory>(
     if !flags.contains(PageFlags::USER) {
         return Err(KernelError::InvalidArgument);
     }
+    crate::policy::check_write_execute(flags)?;
 
     // The high region only ever contains user mappings, so a present
     // supervisor leaf there is a PROT_NONE page that must be restorable. The

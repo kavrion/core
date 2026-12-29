@@ -129,7 +129,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
 | KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. Cableado en `repos/services/src/kma.rs` (reexportado por `kernel`); SMP real y exposición por `/proc`/sysfs pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
 
-Total: **225 tests de host en `src/` + 5 tests de arquitectura** en
+Total: **230 tests de host en `src/` + 5 tests de arquitectura** en
 `repos/core/tests/architecture.rs`. Los conteos por fila de la tabla son del
 corte anterior (orientativos); el total vigente lo imprime
 `cargo test -p kernel-core --offline`. La tabla resume responsabilidades; el
@@ -162,9 +162,10 @@ detalle de firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
   dirección física cero. `write_user_bytes` es la variante con root explícito
   para rutas de finalización.
 - `protect_user_range` conserva la dirección física y el marcador
-  `SOFTWARE_SHARED`, rechaza W^X en mapeos de kernel/supervisor (los mapeos
-  `USER` admiten W+X para la ABI Linux y el VMA de `kernel` lo limita a anónimo
-  privado) y permite `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
+  `SOFTWARE_SHARED`, valida W+X con `policy::WriteExecutePolicy` (el perfil
+  nativo usa `Strict` y el adaptador de compatibilidad puede relajar solo
+  hojas `USER`; el VMA de `kernel` limita el W+X a anónimo privado) y permite
+  `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
   liberarlas y es idempotente.
 - `BitmapFrameAllocator` solo marca como libres las regiones `Conventional` al
   inicializar, reserva el primer MiB y mantiene contadores de asignación,
@@ -184,9 +185,9 @@ detalle de firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
 - Los hooks (`set_syscall_exit_hook`, `set_timer_hook`,
   `set_page_fault_hook`, `set_int80_hook`) son mecanismo; la política de
   scheduler, entrega de señales y reaping vive en `kernel`. `int 0x80` no
-  conserva constantes, consola ni lógica Linux: el hook de personalidad recibe
-  el frame y, sin hook ni handler, `rax` recibe
-  `KernelError::NotSupported.as_status()`.
+  conserva constantes, consola ni lógica de personalidad: el hook de
+  personalidad recibe el frame y, sin hook, el registro de resultado del
+  `SyscallEntryLayout` activo recibe `KernelError::NotSupported.as_status()`.
 
 Ejemplo de uso de dos contratos del TCB:
 
@@ -215,7 +216,7 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (225) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
+| Host (230) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
 | Arquitectura (5) | Grafo de manifiestos sobre los 7 servicios (incluido `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con `kernel-core`, capas ABI sin dependencias hacia fuera, ausencia de `kernel-abi`/`abi-linux`/`abi-native` en los 7 servicios y de tokens `kernel_abi`/`abi_linux`/`abi_native` en sus fuentes; `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/`kernel-services`; la dep `abi-linux` de `kernel` es `optional = true`, `default` contiene `abi-native` y no `abi-linux`, y la feature `abi-linux` activa `dep:abi-linux`; manifiestos únicos y listados en el workspace. | `cargo test -p kernel-core --offline` (incluye `tests/architecture.rs`) |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |

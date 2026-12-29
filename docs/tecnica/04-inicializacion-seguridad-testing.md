@@ -26,9 +26,12 @@ Volver al [índice](../tecnica.md).
 
 ## 2. Seguridad
 
-- W^X obligatorio en mapeos de kernel/supervisor: `PageFlags::is_wx()` se
-  comprueba en `map`; los mapeos `USER` pueden ser W+X para la ABI Linux y la
-  política de anónimo privado vive en el VMA de `kernel`.
+- W^X decidido por `policy::WriteExecutePolicy`: `PageFlags::is_wx()` se
+  comprueba en `map`, `map_huge`, rangos físicos y `protect_user_range`. El
+  perfil nativo instala `Strict` (rechaza todo W+X); el adaptador de
+  compatibilidad puede instalar `AllowUser` (solo hojas `USER`) y su capa VMA
+  limita el W+X a anónimo privado. La librería conserva `AllowUser` como
+  default hasta que el kernel instala la política del perfil.
 - `SOFTWARE_SHARED` es la única marca que impide liberar un frame de usuario;
   el dueño es el page cache del kernel y el pin se contabiliza fuera de este
   crate. `protect` no debe perder el bit 9.
@@ -56,7 +59,7 @@ Volver al [índice](../tecnica.md).
 
 ## 3. Testing
 
-- **225 tests de host en `src/` + 5 tests de arquitectura** en
+- **230 tests de host en `src/` + 5 tests de arquitectura** en
   `repos/core/tests/architecture.rs`: tipos, flags, page tables con mocks,
   frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, reloj
   monótono (conversiones de ciclos, saturación, frecuencia, wrap y muestras TSC

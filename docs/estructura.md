@@ -93,7 +93,8 @@ repos/core/
     │   └── tests/          # tests host de loader, registry, manager, cuotas, telemetría y fuzz
     ├── kma_image.rs        # KMA: plan de secciones, copia, relocaciones y descriptor
     ├── error.rs            # KernelError/KernelResult como alias de KvError/KvResult (sin errno Linux)
-    └── pe.rs               # parser PE/COFF para mapear la imagen UEFI
+    ├── pe.rs               # parser PE/COFF para mapear la imagen UEFI
+    └── policy.rs           # política configurable de W^X (Strict/AllowUser)
 ```
 
 ## 2. Responsabilidad de cada archivo
@@ -118,7 +119,7 @@ paging core, frame allocator o FPU.
 | `src/arch/x86_64/tss.rs` | TSS de 64 bits, `RSP0` (pila de kernel) e IST1 (doble falta); `set_rsp0`, `set_kernel_stack`, `set_ist1`. | **[TCB crítico]** Un `RSP0` inválido cuelga la entrada a ring 0. |
 | `src/arch/x86_64/idt.rs` | IDT de 256 entradas; excepciones 0..=31 presentes, vector 8 con IST1; `init` instala además el timer (32) y el gate `0x80`; carga de `lidt`. | **[TCB crítico]** El resto de vectores sigue no presente; no habilitar IRQs antes de instalar la IDT. |
 | `src/arch/x86_64/exceptions.rs` | Stubs `isr0..isr31`, `isr32` e `isr128`; `InterruptFrame` canónico de 22 `u64`; `exception_dispatch`, `exception_name` y `has_error_code`. | **[asm] [TCB crítico]** El frame es el contrato compartido con `syscall` y el scheduler. No cambiar el orden ni el tamaño sin tocar ambos stubs y los tests. |
-| `src/arch/x86_64/syscall.rs` | Entrada nativa `syscall` (MSRs, área GS, pila estática, FXSAVE), `int 0x80` con `Int80Hook`/`set_int80_hook`/`clear_int80_hook` y fallback neutral `NotSupported.as_status()`, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool fijo de 31 pilas hijas tempranas (`CHILD_STACK_PROCESS_LIMIT = 256`; `kernel-services` usa `MAX_PROCESSES = 2048`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. Sin lógica, constantes ni consola Linux en `int 0x80`. |
+| `src/arch/x86_64/syscall.rs` | Entrada `syscall` (MSRs, área GS, pila estática, FXSAVE), `SyscallEntryLayout`/`RegisterSlot` (`NEUTRAL`, `set_entry_layout`/`entry_layout`), `int 0x80` con `Int80Hook`/`set_int80_hook`/`clear_int80_hook` y fallback neutral `NotSupported.as_status()` en el registro de resultado configurado, `InterruptFrame`/`SyscallFrame`, handler/hook, `current_frame`, `read/write/reset_frame`, `set_frame_result`, `dispatch_int80` y pool fijo de 31 pilas hijas tempranas (`CHILD_STACK_PROCESS_LIMIT = 256`; `kernel-services` usa `MAX_PROCESSES = 2048`). | **[asm] [TCB crítico]** Mantiene `rcx`/`r11` reales y el retorno por `iretq`; el hook de salida puede cambiar de tarea. Sin convención ni constantes Linux en el core: las instala la personalidad mediante el layout y el hook. |
 | `src/arch/x86_64/timer.rs` | LAPIC timer periódico, vector 32, contador `ticks()`, EOI, `wait_ticks`, `TimerHook` y `monotonic_nanos`/`monotonic_duration` con fallback nominal (`NOMINAL_TICKS_PER_SEC = 100`). | **[TCB crítico]** `init` calibra el TSC (`clock::init`) con IF=0; el tick LAPIC sigue sin calibrar para scheduling y el hook solo debe desalojar ring 3. |
 | `src/arch/x86_64/clock.rs` | Reloj monótono TSC: `read_tsc` con `lfence`, `frequency_from_samples` puro, calibración contra PIT canal 2 (ventana de 10 ms) y `elapsed_nanos`/`elapsed_duration`. | **[TCB crítico]** Solo compila PIT/TSC en bare metal; host devuelve `None`/`Unsupported`. Rango aceptado 1 MHz..100 GHz; TSC asumido invariante y uniprocesador. |
 | `src/arch/x86_64/apic.rs` | Acceso MMIO volátil al LAPIC: enable, timer periódico, EOI, id, ESR e ICR (`send_init`/`send_startup`). | **[TCB crítico]** Las IPIs usan destino físico y el bit de delivery-status con presupuesto; no hay x2APIC. |
@@ -136,7 +137,8 @@ paging core, frame allocator o FPU.
 | `src/dma.rs` | `DmaBuffer` contiguo sobre la identidad: `alloc`, `phys/frame/len`, slices y accesos volátiles con bounds checks; `read_u16` alineado sin fences por lectura para el polling de anillos virtio. | **[TCB crítico]** En host no hay identidad y los accesos devuelven `None`; no hay `Drop` ni liberación de frames. La carga alineada de `read_u16` no emite fences: el llamador debe ordenar con `fence(Acquire/SeqCst)` al observar un cambio o tras el bucle. |
 | `src/mmio.rs` | `MmioRegion` valida base/longitud, reclama un rango físico único (máx. 32) y expone lectura/escritura volátil de 8/16/32/64 bits y slices; `MmioMapper` es el seam `unsafe` para mapear con page tables. `MmioAccess` abstrae el acceso para mocks. | **[TCB crítico]** Los accesos a registros usan `read_volatile`/`write_volatile` en bloques `unsafe` con `// SAFETY:`; `MmioMapper` es un trait `unsafe` y los slices de test usan `from_raw_parts`. `Drop` libera el claim pero no desmapea. `test_buffer` solo existe en `cfg(test)` o feature `host-test`. |
 | `src/fb.rs` | `FbMem` valida `base`, geometría y overflow del framebuffer GOP; `with_mut` expone un prefijo mutable con bounds check; `from_test_buffer` (solo `cfg(test)`) respalda los tests de host con un `Vec<u8>`. | **[TCB crítico]** Único `unsafe` de framebuffer del árbol (`from_raw_parts_mut`); no es `Clone`/`Copy` y solo admite una ventana viva. |
-| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación de W^X (obligatoria en kernel/supervisor; los mapeos `USER` pueden ser W+X para la ABI Linux) y `SHARED` marca páginas del page cache. |
+| `src/mem.rs` | `PhysAddr`, `VirtAddr`, `Frame`, `Page`, `PageFlags` (incluido `SHARED`), `PAGE_SIZE`, traits `FrameAllocator`/`AddressSpace`. | Vocabulario estable; `PageFlags::is_wx` es la comprobación base de W^X y la decisión final la toma `src/policy.rs` (`WriteExecutePolicy`); `SHARED` marca páginas del page cache. |
+| `src/policy.rs` | Política configurable de W^X: `WriteExecutePolicy::{Strict,AllowUser}`, `set_write_execute_policy`, `write_execute_policy`, `write_execute_allowed`, `check_write_execute`. | El perfil nativo instala `Strict`; el adaptador de compatibilidad puede instalar `AllowUser` (solo hojas `USER`). Default de librería `AllowUser` para no romper servicios/tests existentes hasta que el kernel selecciona el perfil. |
 | `src/pe.rs` | Parser mínimo PE/COFF: cabeceras, secciones y flags `IMAGE_SCN_MEM_*`. | Solo para mapear la imagen UEFI con permisos; no valida ni carga binarios. |
 
 ### CPU, interrupciones, FPU y sincronización
@@ -208,7 +210,7 @@ Reglas:
 | Nueva API del TCB | `src/<modulo>.rs` o submódulo | Añade `pub mod` en `lib.rs`, expón una API segura, documenta el contrato y añade tests de host. Si el cambio es incompatible, sube `CORE_VERSION`. |
 | Nueva primitiva de CPU/MSR | `src/cpu.rs` o `src/arch/x86_64/` | Mantén el `unsafe` encapsulado con `// SAFETY:`; en host debe ser no-op o devolver un valor documentado. Añade test si es lógica pura. |
 | Nueva entrada de interrupción/excepción | `src/arch/x86_64/{exceptions,idt,timer}.rs` | **[asm]** No dividas el stub sin tests. Actualiza `InterruptFrame` y el stub `syscall` a la vez si cambia el layout. Prueba en QEMU/OVMF desde `repos/tests`. |
-| Nuevo syscall entry o cambio de frame | `src/arch/x86_64/syscall.rs` | Mantén el ABI Linux (`rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`) y el retorno por `iretq`. Añade tests de `read/write/reset_frame` en host y smoke de guest. |
+| Nuevo syscall entry o cambio de frame | `src/arch/x86_64/syscall.rs` | Mantén el mecanismo neutral, el retorno por `iretq` y `SyscallEntryLayout` configurable; no instales convenciones Linux aquí (las pone la personalidad). Añade tests de layout/hooks y smoke de guest. |
 | Nuevo backend de page tables | `src/paging.rs` | Implementa `PageTableMemory`/`FrameSource`; no metas `unsafe` en el builder. Si el archivo crece, divide primero en `paging/`. |
 | Nuevo allocator de frames | `src/frame.rs` o módulo nuevo | Implementa la misma contabilidad (`free_frames`, `reserve_range`, runs contiguos) y añade tests de borde (cero, sin espacio, cruce de palabra, primer MiB). |
 | Nuevo buffer DMA | `src/dma.rs` | Mantén bounds checks con `checked_add`, volatile y fences; documenta si el dispositivo puede escribir y quién libera los frames. |
@@ -235,7 +237,7 @@ Checklist para tocar el TCB:
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests` o en submódulos de `tests/` (p. ej.
   `src/kma/tests/`). Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 225 tests de host en `src/` + 5 tests de arquitectura
+- **Cobertura actual**: 230 tests de host en `src/` + 5 tests de arquitectura
   en `tests/architecture.rs` (verifican el grafo de manifiestos sobre los 7
   servicios —`kernel-core`, `kernel-fs`, `kernel-net`, `kernel-drivers`,
   `kernel-gfx`, `kernel-libs` y `kernel-services`—, que

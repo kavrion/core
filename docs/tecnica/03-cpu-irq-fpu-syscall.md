@@ -242,17 +242,19 @@ de una tarea interrumpida por el timer sin perder `rcx`/`r11`.
 - `set_handler`: handler registrado en `AtomicUsize` con `store(Release)`; sin
   handler se devuelve `-ENOSYS`.
 - `init`: área per-CPU (`user_rsp`, `kernel_rsp`), pila estática de 16 KiB
-  alineada a 16 y, en bare metal, `EFER.SCE`, `STAR`, `LSTAR`, `FMASK`,
+  alineada a 16 y, en bare metal, `EFER.SCE`, `STAR`, `LSTAR`, `FMASK` (del
+  `SyscallEntryLayout` activo),
   `GS_BASE = 0` y `KERNEL_GS_BASE = &área`. `STAR` usa
   `(0x10 << 48) | (0x08 << 32)`; la mitad baja es la que usa `syscall` para
-  entrar al kernel. `FMASK = 0x257fd5` (TF, IF, DF, IOPL, NT, RF, AC e ID).
+  entrar al kernel. `FMASK` y los registros de número/argumentos/resultado son
+  política configurable (`SyscallEntryLayout`; default neutral
+  `NEUTRAL_FMASK`, y cada personalidad puede instalar el suyo).
 - `entry_address`: dirección del stub, o 0 en host/test.
 - `dispatch_int80`: puente mínimo neutral. Con `set_int80_hook` registrado
   (`Int80Hook = fn(&mut InterruptFrame)`) invoca el hook y le cede el frame;
-  si no hay hook, llama al handler con `rax` como número y `rbx`/`rcx`/`rdx`
-  como argumentos; si tampoco hay handler, escribe
-  `KernelError::NotSupported.as_status()` en `rax`. No hay constantes, consola
-  ni lógica Linux en este crate.
+  sin hook escribe `KernelError::NotSupported.as_status()` en el registro de
+  resultado del layout activo. No hay constantes, consola ni lógica de
+  personalidad en este crate.
 
 `arch::init_syscall()` y `arch::set_syscall_handler()` son los wrappers
 públicos. La inicialización de MSR debe ocurrir después de instalar GDT/TSS,
@@ -301,7 +303,7 @@ APIs seguras para que `kernel` no use `unsafe`:
 
 ### Interrupciones (IF) y auditoría del entry
 
-`FMASK = 0x257fd5` limpia IF (además de TF, DF, IOPL, NT, RF, AC e ID) en cada
+El `FMASK` activo limpia IF (además de TF, DF, IOPL, NT, RF, AC e ID) en cada
 `syscall`; el stub no ejecuta `sti` en ningún punto. Todo el dispatcher, el
 handler y el hook de salida corren con IF=0, y el único cambio a IF=1 ocurre
 en el retorno a ring 3 (`iretq` carga RFLAGS de usuario) o en caminos

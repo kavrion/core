@@ -287,10 +287,12 @@ impl<M: PageTableMemory, F: FrameSource> PageTableBuilder<M, F> {
 
     /// Map one 4 KiB page at `virt` to `phys` with `flags`.
     ///
-    /// `virt` and `phys` must be 4 KiB-aligned. Kernel (non-`USER`) mappings
-    /// reject writable plus executable flags; user mappings may use W+X for
-    /// the Linux ABI. An existing 4 KiB leaf at the same address is replaced;
-    /// a huge mapping anywhere on the path is an error.
+    /// `virt` and `phys` must be 4 KiB-aligned. Mappings that request
+    /// write+execute are validated by the active memory policy
+    /// ([`crate::policy::check_write_execute`]); the native profile enforces
+    /// strict W^X and a compatibility adapter may relax only user leaves. An
+    /// existing 4 KiB leaf at the same address is replaced; a huge mapping
+    /// anywhere on the path is an error.
     pub fn map(&mut self, virt: VirtAddr, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
         let addr = virt.get();
         check_page(addr, phys, flags)?;
@@ -310,8 +312,8 @@ impl<M: PageTableMemory, F: FrameSource> PageTableBuilder<M, F> {
 
     /// Map one 2 MiB huge page at `virt` to `phys` with `flags`.
     ///
-    /// `virt` and `phys` must be 2 MiB-aligned. Kernel (non-`USER`) mappings
-    /// reject writable plus executable flags. The PD entry must not already
+    /// `virt` and `phys` must be 2 MiB-aligned. Write+execute requests are
+    /// validated by the active memory policy. The PD entry must not already
     /// be present; this builder never splits an existing table or huge page.
     pub fn map_huge(
         &mut self,
@@ -710,11 +712,7 @@ fn check_frame(frame: Frame) -> KernelResult<()> {
 }
 
 fn check_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
-    // Kernel mappings stay W^X. User mappings may be W+X for the Linux ABI;
-    // the VMA layer restricts that to anonymous private ranges.
-    if flags.is_wx() && !flags.contains(PageFlags::USER) {
-        return Err(KernelError::InvalidArgument);
-    }
+    crate::policy::check_write_execute(flags)?;
     let phys = phys.get();
     if !virt.is_multiple_of(PAGE_BYTES)
         || !phys.is_multiple_of(PAGE_BYTES)
@@ -726,9 +724,7 @@ fn check_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
 }
 
 fn check_huge_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<()> {
-    if flags.is_wx() && !flags.contains(PageFlags::USER) {
-        return Err(KernelError::InvalidArgument);
-    }
+    crate::policy::check_write_execute(flags)?;
     let phys = phys.get();
     if !virt.is_multiple_of(HUGE_PAGE_SIZE)
         || !phys.is_multiple_of(HUGE_PAGE_SIZE)
@@ -740,9 +736,7 @@ fn check_huge_page(virt: u64, phys: PhysAddr, flags: PageFlags) -> KernelResult<
 }
 
 fn check_phys_range(start: PhysAddr, end: PhysAddr, flags: PageFlags) -> KernelResult<()> {
-    if flags.is_wx() {
-        return Err(KernelError::InvalidArgument);
-    }
+    crate::policy::check_write_execute(flags)?;
     let start = start.get();
     let end = end.get();
     if start > end || !start.is_multiple_of(PAGE_BYTES) || !end.is_multiple_of(PAGE_BYTES) {
@@ -1011,12 +1005,25 @@ mod tests {
         assert_eq!(builder.memory().table_count(), 1);
         assert_eq!(builder.translate(virt), None);
 
-        // User mappings may carry W+X for the Linux ABI (libffi/ctypes/JITs);
-        // the kernel VMA policy restricts that to anonymous private ranges.
+        // A compatibility policy may relax user leaves (the adapter enforces
+        // its own object-level rules); the native policy keeps them rejected.
+        let _policy_guard = crate::policy::POLICY_TEST_LOCK.lock();
+        let previous = crate::policy::write_execute_policy();
+        crate::policy::set_write_execute_policy(crate::policy::WriteExecutePolicy::AllowUser);
         assert_eq!(
             builder.map(virt, phys, flags.union(PageFlags::USER)),
             Ok(())
         );
+        crate::policy::set_write_execute_policy(crate::policy::WriteExecutePolicy::Strict);
+        assert_eq!(
+            builder.map(
+                VirtAddr::new(virt.get() + 0x1000),
+                PhysAddr::new(phys.get() + 0x1000),
+                flags.union(PageFlags::USER)
+            ),
+            Err(KernelError::InvalidArgument)
+        );
+        crate::policy::set_write_execute_policy(previous);
     }
 
     #[test]
