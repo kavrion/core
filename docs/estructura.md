@@ -198,8 +198,8 @@ Reglas:
 - `paging`/`frame`/`dma` no dependen de `arch`; reciben direcciones y frames.
 - `kernel-core` no depende de `kernel`, `kernel-fs`, `kernel-net`,
   `kernel-drivers` ni `kernel-gfx`; sin ciclos. Tampoco depende de
-  `kernel-abi`, `abi-linux` ni `abi-native`: solo de `kavrion-abi`,
-  `kernel-boot` y `kma` (librería pura del workspace en `repos/libs/kma`).
+  `abi-linux` ni `abi-native`: solo de `kavrion-abi`, `kernel-boot` y `kma`
+  (librería pura del workspace en `repos/libs/kma`).
 - Los servicios no reciben tipos x86 crudos: usan `mem`, `task`, `time`,
   `sync` y los wrappers de `arch`.
 

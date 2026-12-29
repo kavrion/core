@@ -5,8 +5,8 @@
 Este documento describe el alcance implementado de KMA-M3 en
 [`src/kma/`](../../src/kma/) y su relación con el cargador M0 de
 [`05-kma-m0.md`](05-kma-m0.md). El diseño de referencia es el formato y parser
-KMA de [`kernel-libs/kma/docs/README.md`](../../../libs/kma/docs/README.md)
-y [`kernel-libs/kma/README.md`](../../../libs/kma/README.md); aquí se
+KMA de [`repos/libs/kma/docs/README.md`](../../../libs/kma/docs/README.md) y
+[`repos/libs/kma/README.md`](../../../libs/kma/README.md); aquí se
 documenta únicamente lo que existe y se separa lo que queda diferido a la fase
 de hardware/SMP.
 

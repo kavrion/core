@@ -27,8 +27,8 @@ este archivo solo indexa y no repite firmas ni tablas de bits.
 ## Contrato neutral y errores
 
 `kernel-core` (`repos/core`) depende de `kavrion-abi` (`repos/abi`) y
-`kernel-boot`; no depende de `kernel-abi`, `abi-linux` ni `abi-native`. Su
-error neutral es `KvError`/`KvResult` de `kavrion-abi`, reexportado como
+`kernel-boot`; no depende de `abi-linux` ni `abi-native`. Su error neutral es
+`KvError`/`KvResult` de `kavrion-abi`, reexportado como
 `KernelError`/`KernelResult` en `src/error.rs`, con estados propios KNA-1 y sin
 `errno` Linux. La traducción a `-errno` vive exclusivamente en la capa opcional
 `abi-linux`. Los 5 tests de `repos/core/tests/architecture.rs` fijan el grafo

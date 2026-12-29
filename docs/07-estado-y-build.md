@@ -8,7 +8,7 @@ Detalle canónico: [`README.md`](README.md) (portal y estado resumido) y
 Refactor ABI Fase 2/3 y extracción de semántica Linux residual (2026-12-29):
 `kernel-core` depende de `kavrion-abi` (`repos/abi`) para el contrato neutral y
 el error `KvError` (alias `KernelError`/`KernelResult`), sin `errno` Linux; no
-depende de `kernel-abi`, `abi-linux`, `abi-native` ni `kernel-services`.
+depende de `abi-linux`, `abi-native` ni `kernel-services`.
 Repositorio: `repos/core`. Los servicios neutrales se movieron a
 `repos/services` (`kernel-services`, 705 tests) y el dispatcher Linux,
 seccomp, frame de señal, `security_uapi/`, vistas `linux_views/` y runtime

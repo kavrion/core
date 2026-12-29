@@ -4,8 +4,8 @@
 (repositorio `repos/core`, package `kernel-core`) encapsula la parte peligrosa
 del kernel —MMU, interrupciones, DMA, FPU, CPU, sincronización y cambio de
 contexto— para que `kernel` y los servicios se escriban en Rust seguro. Depende
-de `kavrion-abi` (`repos/abi`) y `kernel-boot`, no de `kernel-abi`, `abi-linux`
-ni `abi-native`; su error neutral es `KvError` reexportado como
+de `kavrion-abi` (`repos/abi`) y `kernel-boot`; no depende de `abi-linux` ni
+`abi-native`; su error neutral es `KvError` reexportado como
 `KernelError`/`KernelResult`, sin `errno` Linux. Esta carpeta no implementa
 nada: ordena qué documento explica cada mecanismo, qué archivo lo contiene y
 qué test lo fija.
@@ -35,7 +35,7 @@ los smokes de hardware viven en `repos/tests`.
 | Añadir un módulo o mover código | `estructura.md` §4 | Checklist de `estructura.md` §4 |
 | Ver qué tests ejecutar | `estructura.md` §5 | Este documento, sección de tests |
 | Saber qué falta o qué es deuda | [`tecnica/04-inicializacion-seguridad-testing.md`](tecnica/04-inicializacion-seguridad-testing.md) | Este documento, sección de límites |
-| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma/loader.rs`](../src/kma/loader.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`../../../repos/libs/kma`](../../../repos/libs/kma); `kma::tests`, `kma-smoke.py` |
+| Cargar un módulo KMA-M0 o depurar `kernel: kma` | [`tecnica/05-kma-m0.md`](tecnica/05-kma-m0.md) | [`../src/kma/loader.rs`](../src/kma/loader.rs), [`../src/kma_image.rs`](../src/kma_image.rs), [`repos/libs/kma`](../../libs/kma); `kma::tests`, `kma-smoke.py` |
 | Descargar módulos, cuotas, stats/eventos o fuzzing KMA-M3 | [`tecnica/06-kma-m3.md`](tecnica/06-kma-m3.md) | [`../src/kma/manager.rs`](../src/kma/manager.rs), [`../src/kma/registry.rs`](../src/kma/registry.rs), [`../src/kma/tests/`](../src/kma/tests/) | Tests `kma::tests::{manager,quotas,telemetry,registry,fuzz}` |
 
 Regla de lectura: `docs/README.md` orienta; `tecnica.md` indexa; los documentos
@@ -276,7 +276,7 @@ de PTY.
   la fase hardware/SMP.
 - El acceso al framebuffer ya está encapsulado en `fb::FbMem`, pero la consola
   F4.0 (cursor, scroll, fuentes y salida de logs) y la migración del patrón de
-  `kernel/src/init.rs` siguen pendientes. Cualquier acceso nuevo debe usar
+  `repos/kernel/src/init.rs` siguen pendientes. Cualquier acceso nuevo debe usar
   `with_mut`; no se admite otro puntero al framebuffer.
 - `mmio::MmioRegion` no desmapea al caer: `Drop` libera el claim físico, pero el
   mapeo sigue en page tables y el llamador debe retirarlo con su `MmioMapper`.
@@ -317,10 +317,10 @@ Dentro del workspace, por nombre:
   [`docs/estructura.md`](../../../docs/estructura.md) y
   [`docs/tecnica.md`](../../../docs/tecnica.md): estado del workspace,
   organización y criterios técnicos.
-- [`kernel-libs/kma/README.md`](../../libs/kma/README.md) y
-  [`kernel-libs/kma/docs/README.md`](../../libs/kma/docs/README.md):
+- [`repos/libs/kma/README.md`](../../libs/kma/README.md) y
+  [`repos/libs/kma/docs/README.md`](../../libs/kma/docs/README.md):
   formato y parser KMA consumidos por `kernel-core`.
-- [`kernel/docs/tecnica/03-memoria-y-page-cache.md`](../../kernel/docs/tecnica/03-memoria-y-page-cache.md):
+- [`repos/kernel/docs/tecnica/03-memoria-y-page-cache.md`](../../kernel/docs/tecnica/03-memoria-y-page-cache.md):
   contexto de los subsistemas que más usan page tables por proceso, page cache
   y mmap file-backed.
 - [`libs/README.md`](../../../libs/README.md): convención de extracción de

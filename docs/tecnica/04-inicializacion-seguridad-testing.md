@@ -109,4 +109,4 @@ Volver al [índice](../tecnica.md).
    hoy solo los inodos inmutables son `cache_sharable`.
 9. Construir la consola F4.0 sobre `fb::FbMem` (cursor, scroll, fuentes y
    salida de logs) y eliminar el patrón de escritura directa de
-   `kernel/src/init.rs`.
+   `repos/kernel/src/init.rs`.
