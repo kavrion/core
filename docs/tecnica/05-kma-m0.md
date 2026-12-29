@@ -27,15 +27,15 @@ sigue.
 | Fixture C y smoke QEMU | Política de claves y tooling `kavrion-module` |
 
 El diseño de referencia es el formato y parser KMA de
-[`kernel-libs/kma/docs/README.md`](../../../libs/kma/docs/README.md) y
-[`kernel-libs/kma/README.md`](../../../libs/kma/README.md); la
-implementación de M0 es deliberadamente más estricta que el diseño completo.
+[`repos/libs/kma/docs/README.md`](../../../libs/kma/docs/README.md) y
+[`repos/libs/kma/README.md`](../../../libs/kma/README.md); la implementación de
+M0 es deliberadamente más estricta que el diseño completo.
 
 ## 2. Contrato del módulo
 
 El módulo debe exportar exactamente un símbolo global `kma_module`, de tipo
 `STT_OBJECT`, visibilidad por defecto, en `.data` o `.bss`, con al menos 40 B y
-este layout `#[repr(C)]` documentado en `kernel-libs/kma/docs/README.md`:
+este layout `#[repr(C)]` documentado en `repos/libs/kma/docs/README.md`:
 
 ```text
 init       8 B   dirección de init (en .text)
@@ -120,7 +120,7 @@ kernel: kma unload ok
 
 Un fallo produce una única línea `kernel: kma error <motivo>`.
 
-La llamada se hace en `kernel/src/init.rs` después de activar CR3 y aparcar las
+La llamada se hace en `repos/kernel/src/init.rs` después de activar CR3 y aparcar las
 APs, antes de la primera sonda de driver. Las APs están en `cli; hlt` y no
 ejecutan el módulo; el slot PML4 compartido se modifica y restaura en la CPU
 de arranque. No hay TLB shootdown porque no hay CPUs activas.

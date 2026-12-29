@@ -317,7 +317,7 @@ toca CR3 ni crea mapeos por sí mismo; `kernel` implementa el trait con
 
 `map_with_flags` permite elegir `CACHE_DISABLE` para registros o
 `WRITE_COMBINE` para ventanas tipo framebuffer; la integración con el mapeo
-existente de `kernel/src/init.rs` debe conservar esos atributos. La dirección
+existente de `repos/kernel/src/init.rs` debe conservar esos atributos. La dirección
 virtual devuelta puede incluir un desplazamiento dentro de la primera página;
 `base()` conserva `virt + (phys & 0xfff)` y los accesos son relativos a ese
 byte cero. Los métodos `read_u8/u16/u32/u64` y `write_*` son

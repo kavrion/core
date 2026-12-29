@@ -8,7 +8,7 @@ Detalle canónico: [`estructura.md`](estructura.md) §7 y
 - Sin `unwrap`/`expect` en rutas de kernel.
 - No depende de servicios (`fs`, `net`, `drivers`); solo de `kavrion-abi`
   (`repos/abi`), `kernel-boot`, y la librería pura del workspace
-  `repos/libs/kma`. No depende de `kernel-abi`, `abi-linux` ni `abi-native`.
+  `repos/libs/kma`. No depende de `abi-linux` ni `abi-native`.
 - Los errores del TCB son neutrales (`KernelError`/`KernelResult`, alias de
   `KvError`/`KvResult`); no hay mapeo a `errno` Linux en este crate.
 - El framebuffer solo se accede con `fb::FbMem`; ningún otro crate debe
