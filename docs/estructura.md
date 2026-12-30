@@ -44,7 +44,7 @@ repos/core/
 │   │   └── 06-kma-m3.md
 │   └── estructura.md       # este documento
 ├── tests/
-│   └── architecture.rs     # 25 tests: grafo (7 servicios + kernel-services), features, imports reales y restos extraídos
+│   └── architecture.rs     # 29 tests: grafo (7 servicios + kernel-services), features, imports reales y restos extraídos
 └── src/
     ├── lib.rs              # raíz: módulos, re-exports y CORE_VERSION
     ├── arch.rs             # fachada de arquitectura
@@ -64,7 +64,10 @@ repos/core/
     │   ├── port.rs         # in/out para I/O BAR legacy
     │   └── user.rs         # entrada a ring 3
     ├── paging.rs           # builder de page tables y ventana baja (compat)
-    ├── user_space.rs       # region alta, clone/clear/destroy y validacion PTE
+    ├── user_space.rs       # region alta, clone/clear/destroy, validacion PTE y write_user_bytes
+    ├── user_copy.rs        # copias usuario fault-tolerant/direct-map y validacion USER
+    ├── phys.rs             # acceso fisico supervisado read/write/zero_identity/direct
+    ├── mmio_mapper.rs      # MmioMapper sobre tablas activas (ventana 64 MiB + hook)
     ├── user_space/
     │   ├── tests.rs        # tests host de address spaces
     │   └── tests/support.rs# mocks de tablas/frames
@@ -132,6 +135,9 @@ paging core, frame allocator o FPU.
 | Archivo | Responsabilidad | Notas |
 |---|---|---|
 | `src/paging.rs` | `PageTableEntry` (incluido `SOFTWARE_SHARED`, bit 9), `PageTable`, `PageTableBuilder`, `PageTableMemory`, `FrameSource`, `FrameMemory`, `IdentityPageMemory`, `clone_user_window`, `clear_user_window`, `with_root`, identity/direct map y W^X. | **[TCB crítico]** ~1.8k líneas, por encima del límite duro; dividir en `paging/{entry,builder,clone,tests}`. El kernel usa `user_space` para las dos regiones. No escribe CR3. |
+| `src/user_copy.rs` | Copias usuario/kernel de la TCB: `copy_from_user`, `copy_to_user`, `read_user_value`, `write_user_value`, validación de jerarquía USER, traducción y copia con `DirectMap` supervisor; fallback de host con `mincore`. | **[TCB crítico]** AC nunca queda fijado; fallos de usuario devuelven `EFAULT`/error tipado. |
+| `src/phys.rs` | Acceso físico supervisado para tablas/MMIO: `read_identity`, `write_identity`, `zero_identity`, `zero_direct`, con comprobación de rango/overflow. | **[TCB crítico]** No acepta direcciones 0/desbordadas ni rangos fuera de RAM/MMIO válidos. |
+| `src/mmio_mapper.rs` | Implementación `MmioMapper` de la TCB sobre `PageTableBuilder`/`IdentityPageMemory`: ventana virtual de 64 MiB, allocator de rangos y `set_frame_hook`; services registra el callback de frames. | **[TCB crítico]** Único `unsafe impl MmioMapper` del árbol; conserva los mapeos hasta el final del kernel. |
 | `src/user_space.rs` | Constantes de la región alta (64 GiB base, 4 GiB), `clone_user_space`, `clear_user_space`, `destroy_user_space`, `validate_user_range`, `protect_user_range`, `unmap_user_range`, `user_page_present`, `flush_tlb_range` y `write_user_bytes`. | **[TCB crítico]** Clona/libera tablas y frames privados de ambas regiones, respeta `SOFTWARE_SHARED` (no libera el frame del page cache) y nunca toca hojas supervisoras ni tablas de kernel. Tests host en `user_space/tests.rs`. |
 | `src/frame.rs` | `BitmapFrameAllocator` sobre el memory map UEFI: `init`, `alloc_frame`, `alloc_contiguous`, `free_frame`, `reserve_range`, contadores de asignación/liberación/doble free. | **[TCB crítico]** Reserva el primer MiB; el hint next-fit y los runs contiguos son parte del contrato de `DmaBuffer`. |
 | `src/dma.rs` | `DmaBuffer` contiguo sobre la identidad: `alloc`, `phys/frame/len`, slices y accesos volátiles con bounds checks; `read_u16` alineado sin fences por lectura para el polling de anillos virtio. | **[TCB crítico]** En host no hay identidad y los accesos devuelven `None`; no hay `Drop` ni liberación de frames. La carga alineada de `read_u16` no emite fences: el llamador debe ordenar con `fence(Acquire/SeqCst)` al observar un cambio o tras el bucle. |
@@ -145,7 +151,7 @@ paging core, frame allocator o FPU.
 
 | Archivo | Responsabilidad | Notas |
 |---|---|---|
-| `src/cpu.rs` | `CpuId`, `halt`, `rdtsc`, `read_rsp`, `read/write_cr3`, `read/write_fs_base`, `switch_address_space` y `CpuFeatures`. | **[TCB crítico]** MSR/CR3 son privilegiados; `CpuFeatures::detect` es un placeholder sin CPUID. |
+| `src/cpu.rs` | `CpuId`, `halt`, `rdtsc`, `read_rsp`, `read/write_cr3`, `read/write_fs_base`, `switch_address_space` y `CpuFeatures`. | **[TCB crítico]** MSR/CR3 son privilegiados; `CpuFeatures::detect` lee CPUID; `hardening::init` activa NX/WP/SMEP/SMAP y mantiene AC limpio. |
 | `src/irq.rs` | `InterruptState`, `disable/enable/restore`, `IrqGuard`, `IrqNumber` e `InterruptController`. | En host es no-op; `IrqGuard` no debe usarse para dormir. |
 | `src/fpu.rs` | `FpuState` de 512 bytes, `default_state`, `scratch_state`, `save_scratch_to`, `reset_scratch`, `restore`, `init` (CR0/CR4, FNINIT, FXSAVE) y símbolos de scratch para el asm. | **[asm] [TCB crítico]** Sin XSAVE/AVX; `OSXSAVE` se limpia para que AVX provoque `#UD` en vez de perderse. |
 | `src/sync.rs` | `SpinLock`, `SpinLockGuard` y `Once`. | No es justo y no soporta PI; nunca dormir con el lock tomado. |
@@ -237,7 +243,7 @@ Checklist para tocar el TCB:
 - **Tests unitarios de host**: dentro de cada archivo con
   `#[cfg(test)] mod tests` o en submódulos de `tests/` (p. ej.
   `src/kma/tests/`). Se ejecutan con `cargo test -p kernel-core`.
-- **Cobertura actual**: 231 tests de host en `src/` + 25 tests de arquitectura
+- **Cobertura actual**: 252 tests de host en `src/` + 29 tests de arquitectura
   en `tests/architecture.rs` (verifican el grafo de manifiestos sobre los 7
   servicios —`kernel-core`, `kernel-fs`, `kernel-net`, `kernel-drivers`,
   `kernel-gfx`, `kernel-libs` y `kernel-services`—, que
@@ -325,7 +331,7 @@ Checklist para tocar el TCB:
   `arch::monotonic_duration` para `CLOCK_MONOTONIC`/`CLOCK_REALTIME`, uptime y
   timestamps en lugar de `timer::ticks()`. Los deadlines de scheduling y
   `poll`/`timerfd` siguen en ticks LAPIC hasta calibrar también el tick.
-- Los tests de `tests/architecture.rs` (25) son un ratchet de frontera y de
+- Los tests de `tests/architecture.rs` (29) son un ratchet de frontera y de
   neutralidad: si cualquiera de los 7 servicios (incluido `kernel-services`)
   empieza a depender de `kernel-abi`, `abi-linux` o `abi-native`, o importa
   `kernel_abi`/`abi_linux`/`abi_native` en código de producción, si `abi-linux`

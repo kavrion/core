@@ -9,12 +9,19 @@ Refactor ABI Fase 2/3 y extracción de semántica Linux residual (2026-12-29):
 `kernel-core` depende de `kavrion-abi` (`repos/abi`) para el contrato neutral y
 el error `KvError` (alias `KernelError`/`KernelResult`), sin `errno` Linux; no
 depende de `abi-linux`, `abi-native` ni `kernel-services`.
+Actualización 2026-12-30: TCB ampliado con `src/user_copy.rs`
+(copias usuario fault-tolerant/direct-map, SMAP/AC limpio), `src/phys.rs`
+(acceso físico validado) y `src/mmio_mapper.rs` (`unsafe impl MmioMapper`
+movido desde services; services instala el hook de frames). Guard de
+arquitectura: **29 tests** (grafo/imports, 0 unsafe producción fuera del TCB,
+ASLR, hooks `/proc/self/fd`, IOMMU/CFS/VFS/net/sysfs/ELF/DRM/input). ASLR de
+usuario implementado en services; KASLR fuerte y higher-half siguen pendientes.
 Repositorio: `repos/core`. Los servicios neutrales se movieron a
-`repos/services` (`kernel-services`, 703 tests) y el dispatcher Linux,
+`repos/services` (`kernel-services`, 773 tests) y el dispatcher Linux,
 seccomp, frame de señal, `security_uapi/`, vistas `linux_views/` y runtime
 `user_runtime/` a `repos/abi-linux`; `kernel` es native-only por defecto y
 activa `abi-linux` con su feature opcional (verificado por
-`repos/core/tests/architecture.rs`, 25 tests sobre los 7 servicios y
+`repos/core/tests/architecture.rs`, 29 tests sobre los 7 servicios y
 `kernel-services`). La fachada neutral `arch` expone `TaskFrame`, `USER_BASE`,
 `USER_LIMIT` y helpers de frame/timer/TSS sin importar `arch::x86_64` desde los
 servicios. La entrada syscall es configurable con `SyscallEntryLayout`/
@@ -79,7 +86,7 @@ MSI/MSI-X: `arch/x86_64/msi.rs` reserva los vectores `0x50..0x60`, usa un stub
 con `fxsave`, lee el ISR del LAPIC y despacha el handler registrado. IPIs
 `0xF0`/`0xF1` comparten stub y despacho.
 
-Tests de host: **231 en `src/` + 25 de arquitectura** en
+Tests de host: **252 en `src/` + 29 de arquitectura** en
 `repos/core/tests/architecture.rs` (41 de KMA-M0/M1/M2/M3, 13 de `smp`, 8 de
 `mmio`, `percpu`/IPI, MSI, conversiones/calibración del reloj monótono y el
 ratchet de grafo/frontera ABI y restos neutralizados). El guard escanea también

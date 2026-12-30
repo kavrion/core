@@ -15,7 +15,7 @@ La documentación se organiza en cuatro niveles: este portal (`README.md`), el
 `tecnica/04-...md`, `tecnica/05-kma-m0.md` y `tecnica/06-kma-m3.md`) y
 `estructura.md` (árbol, frontera de confianza y dónde añadir código). Los tests
 de host viven en `src/` (incluidos `src/user_space/tests.rs` y
-`src/kma/tests/`) y en `tests/architecture.rs` (25 tests de grafo/frontera ABI
+`src/kma/tests/`) y en `tests/architecture.rs` (29 tests de grafo/frontera ABI
 y neutralización);
 los smokes de hardware viven en `repos/tests`.
 
@@ -130,7 +130,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
 | KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. Cableado en `repos/services/src/kma.rs` (reexportado por `kernel`); SMP real y exposición por `/proc`/sysfs pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
 
-Total: **231 tests de host en `src/` + 25 tests de arquitectura** en
+Total: **252 tests de host en `src/` + 29 tests de arquitectura** en
 `repos/core/tests/architecture.rs`. Los conteos por fila de la tabla son del
 corte anterior (orientativos); el total vigente lo imprime
 `cargo test -p kernel-core --offline`. La tabla resume responsabilidades; el
@@ -217,8 +217,8 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (231) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
-| Arquitectura (25) | Grafo de manifiestos sobre los 7 servicios (incluido `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con `kernel-core`, capas ABI sin dependencias hacia fuera, ausencia de `kernel-abi`/`abi-linux`/`abi-native` en los 7 servicios y de tokens `kernel_abi`/`abi_linux`/`abi_native` en sus fuentes; `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/`kernel-services`; la dep `abi-linux` de `kernel` es `optional = true`, `default` contiene `abi-native` y no `abi-linux`, y la feature `abi-linux` activa `dep:abi-linux`; manifiestos únicos y listados en el workspace. El guard escanea también `kernel-services`, elimina comentarios/`#[cfg(test)]`/archivos de test antes de comprobar tokens e imports reales, y fija los restos extraídos: default `Strict`, DRM master/auth, net wire/IFF, sysfs/devfs/uevent, ext4 `dev_t`, tmpfs `mode`, 9P, gfx input/DRM, firmware, HID, fixtures gateadas, FD flags/block ioctls, direcciones pendientes y empaquetado neutral de dispositivos. | `cargo test -p kernel-core --offline` (incluye `tests/architecture.rs`) |
+| Host (252) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo, `mmio_mapper`), user copy/direct-map y acceso físico (`user_copy`, `phys`), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
+| Arquitectura (29) | Grafo de manifiestos sobre los 7 servicios (incluido `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con `kernel-core`, capas ABI sin dependencias hacia fuera, ausencia de `kernel-abi`/`abi-linux`/`abi-native` en los 7 servicios y de tokens `kernel_abi`/`abi_linux`/`abi_native` en sus fuentes; `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/`kernel-services`; la dep `abi-linux` de `kernel` es `optional = true`, `default` contiene `abi-native` y no `abi-linux`, y la feature `abi-linux` activa `dep:abi-linux`; manifiestos únicos y listados en el workspace. El guard escanea también `kernel-services`, elimina comentarios/`#[cfg(test)]`/archivos de test antes de comprobar tokens e imports reales, y fija los restos extraídos: default `Strict`, DRM master/auth, net wire/IFF, sysfs/devfs/uevent, ext4 `dev_t`, tmpfs `mode`, 9P, gfx input/DRM, firmware, HID, fixtures gateadas, FD flags/block ioctls, direcciones pendientes y empaquetado neutral de dispositivos. | `cargo test -p kernel-core --offline` (incluye `tests/architecture.rs`) |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 
@@ -259,8 +259,10 @@ de PTY.
   `cli; hlt`; el planificador sigue siendo uniprocessor. El área GS de syscall,
   el APIC y el estado de timer son globales de una CPU. Faltan per-CPU,
   scheduling en APs, IPIs de reschedule y TLB shootdown.
-- Sin higher-half/KASLR ni SMEP/SMAP. `CpuFeatures::detect` sigue siendo un
-  placeholder que no lee CPUID.
+- Sin higher-half/KASLR fuerte. NX/WP/SMEP/SMAP se activan por CPUID cuando
+  están disponibles (`hardening::init`), AC queda limpio y `CpuFeatures::detect`
+  lee CPUID; ASLR de usuario implementado en services. KASLR fuerte y
+  higher-half siguen pendientes.
 - Sin XSAVE/AVX: `OSXSAVE` se limpia y una instrucción AVX provoca `#UD`.
 - Sin IOAPIC/MSI y sin calibración del tick; el timer usa vector 32 y un
   `TIMER_INITIAL_COUNT` fijo.

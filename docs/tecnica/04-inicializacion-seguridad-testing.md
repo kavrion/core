@@ -9,8 +9,10 @@ Volver al [índice](../tecnica.md).
    `PageTableBuilder`; aquí solo se preparan las primitivas.
 2. `arch::init_syscall()`: área GS, pila de syscall y MSRs (`STAR`/`LSTAR`/
    `FMASK`/`EFER.SCE`); después de GDT/TSS.
-3. `cpu::CpuFeatures::detect()`: hoy es un placeholder; la detección real de
-   NX/SMEP/SMAP con CPUID está pendiente.
+3. `hardening::init()` y `cpu::CpuFeatures::detect()` leen CPUID y activan
+   `EFER.NXE`, `CR0.WP`, `CR4.SMEP` y `CR4.SMAP` cuando el hardware lo permite;
+   el bit `AC` permanece a 0 y las copias usuario pasan por `user_copy`/direct
+   map (ver `kernel: hardening nx=.. wp=.. smep=.. smap=.. ac=0`).
 4. `sync`/`time`: relojes y locks. Al llamar `arch::init_timer` (en `kernel`,
    antes de habilitar IRQs), `timer::init` calibra el TSC contra el PIT canal 2
    con IF=0 (`clock::init`) y publica `timer::monotonic_nanos`/
@@ -36,8 +38,12 @@ Volver al [índice](../tecnica.md).
 - `SOFTWARE_SHARED` es la única marca que impide liberar un frame de usuario;
   el dueño es el page cache del kernel y el pin se contabiliza fuera de este
   crate. `protect` no debe perder el bit 9.
-- KASLR, higher-half, SMEP y SMAP siguen pendientes; hoy no se activan y no se
-  deben anunciar como disponibles. `CpuFeatures::detect` todavía no lee CPUID.
+- NX, WP, SMEP y SMAP se activan por CPUID cuando están disponibles y AC se
+  mantiene limpio; los fallos de copia usuario se recuperan vía `user_copy` con
+  `DirectMap` supervisor y devuelven `EFAULT`. El ASLR de usuario (PIE,
+  intérprete y stack) está implementado en `services/{dynamic,exec,user}`;
+  KASLR fuerte y higher-half siguen pendientes y no se anuncian como
+  disponibles. `CpuFeatures::detect` lee CPUID.
 - `unsafe` auditado por release; Miri en tests de host donde aplique.
 - KMA-M1 verifica firma Ed25519, keyring y revocación antes de mapear, pero
   ejecuta el módulo en ring 0: la frontera de confianza es la firma Ed25519.
@@ -60,7 +66,7 @@ Volver al [índice](../tecnica.md).
 
 ## 3. Testing
 
-- **231 tests de host en `src/` + 25 tests de arquitectura** en
+- **252 tests de host en `src/` (+1 ignorado) + 29 tests de arquitectura** en
   `repos/core/tests/architecture.rs`: tipos, flags, page tables con mocks,
   frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, reloj
   monótono (conversiones de ciclos, saturación, frecuencia, wrap y muestras TSC
@@ -87,9 +93,12 @@ Volver al [índice](../tecnica.md).
 - Smokes de guest en QEMU/OVMF (`repos/tests`) para `hlt`/`cli`/CR3, timer,
   preempción, FPU, señales, `mmap` file-backed con pins compartidos, job
   control, PTY y KMA-M0 (`kma-smoke.py`). Este repo no ejecuta QEMU.
-- El fuzzing determinista de host del parser/cargador KMA ya existe; el fuzzing
-  de page tables y `FrameAllocator`, el fuzzing con cobertura y
-  KASAN-like/fault injection siguen pendientes.
+- Fuzzing determinista de host: KMA (`src/kma/tests/fuzz.rs`,
+  `repos/libs/kma/tests/mutations.rs`), parsers ELF/cpio/PE/texto/terminal en
+  `repos/libs/tests/parser_fuzz.rs` y DHCP en `repos/net/tests/dhcp_fuzz.rs`.
+  El fuzzing de page tables/`FrameAllocator`, con cobertura y
+  KASAN-like/fault injection siguen pendientes; LTP/syzkaller/cargo-fuzz no
+  están instalados.
 
 ## 4. Próximos pasos
 
@@ -98,7 +107,8 @@ Volver al [índice](../tecnica.md).
    `user_space::destroy_user_space` y el reaping la usa.
 2. Dividir `paging.rs` y `arch/x86_64/syscall.rs` por responsabilidad antes de
    añadir más código (superan el límite duro de 800 líneas).
-3. Higher-half, KASLR, SMEP/SMAP y detección real de CPUID.
+3. Higher-half y KASLR fuerte (ASLR de usuario ya implementado; NX/WP/SMEP/SMAP
+   y detección CPUID activos).
 4. Per-CPU y SMP: sustituir el estado global de syscall/APIC por área por CPU,
    añadir IPIs y TLB shootdown.
 5. KMA-M3: `KmaManager` ya está integrado en `repos/services/src/kma.rs`

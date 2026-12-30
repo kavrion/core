@@ -33,7 +33,7 @@ este archivo solo indexa y no repite firmas ni tablas de bits.
 `errno` Linux. La traducción a `-errno` vive exclusivamente en la capa opcional
 `abi-linux`. La fachada neutral `arch` (`TaskFrame`, `USER_BASE`/`USER_LIMIT`,
 helpers de frame/timer/TSS) evita que los servicios importen
-`arch::x86_64`. Los 25 tests de `repos/core/tests/architecture.rs` fijan el
+`arch::x86_64`. Los 29 tests de `repos/core/tests/architecture.rs` fijan el
 grafo sobre los 7 servicios y `kernel-services`, comprueban que `abi-linux`
 solo depende hacia dentro (`kavrion-abi`, `kernel-core`, `kernel-services`), que
 la dependencia `abi-linux` de `kernel` es `optional = true`, que `default`
