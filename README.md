@@ -9,8 +9,8 @@ con page cache compartida y job control de PTY; KMA-M0..M3 implementados y
 `KmaManager` integrado en el arranque; reloj monótono TSC calibrado con PIT
 (IF=0). Repositorio `repos/core` (package `kernel-core`), con dependencia
 neutral `kavrion-abi` (`repos/abi`) y error `KvError`/`KvResult` (alias
-`KernelError`/`KernelResult`), sin `errno` Linux. 231 tests de host en `src/` +
-25 tests de arquitectura en `tests/architecture.rs` (grafo de los 7 servicios
+`KernelError`/`KernelResult`), sin `errno` Linux. Incluye `user_copy` (copias usuario direct-map/SMAP estricto), `phys` (acceso físico seguro) y `mmio_mapper` (mapper MMIO de la TCB). 252 tests de host en `src/` +
+29 tests de arquitectura en `tests/architecture.rs` (grafo de los 7 servicios
 e `kernel-services`, dep opcional `abi-linux` de `kernel`, features default
 `abi-native` sin `abi-linux`, imports reales y restos extraídos de la pasada de
 neutralización). La fachada neutral `arch` expone `TaskFrame`, `USER_BASE`,
