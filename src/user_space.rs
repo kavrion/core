@@ -121,8 +121,11 @@ pub fn validate_user_range<M: PageTableMemory>(
     while page <= last {
         // Validate all leaves sharing this page table in one pass. Walking
         // the upper levels once per 2 MiB instead of once per 4 KiB page
-        // keeps bulk read/write validation cheap.
-        let (pt, first_index, leaf) = leaf_slot(memory, root, page).map_err(|_| efault())?;
+        // keeps bulk read/write validation cheap. Every translation level must
+        // carry `USER`: a user leaf under a supervisor intermediate is not
+        // actually accessible from ring 3.
+        let (pt, first_index, leaf) =
+            leaf_slot_effective(memory, root, page).map_err(|_| efault())?;
         if !leaf_valid(leaf, access) {
             return Err(efault());
         }
@@ -152,6 +155,32 @@ fn leaf_valid(entry: PageTableEntry, access: UserAccess) -> bool {
         && (access != UserAccess::Write || entry.is_writable())
 }
 
+/// Translate one page-aligned user virtual address to its physical frame base.
+///
+/// Every paging level must be present, non-huge and accessible from user mode
+/// (`USER`), and the leaf must be a present, non-huge, non-zero user page
+/// that is writable for [`UserAccess::Write`]. Any failure is `Fault`.
+pub fn translate_user_page<M: PageTableMemory>(
+    memory: &M,
+    root: Frame,
+    address: u64,
+    access: UserAccess,
+) -> KernelResult<u64> {
+    check_frame(root)?;
+    if !address.is_multiple_of(PAGE_BYTES) {
+        return Err(efault());
+    }
+    let (_, _, leaf) = leaf_slot_effective(memory, root, address).map_err(|_| efault())?;
+    if !leaf_valid(leaf, access) {
+        return Err(efault());
+    }
+    let phys = leaf.address().get();
+    if !phys.is_multiple_of(PAGE_BYTES) || phys >= MAX_PHYS_EXCLUSIVE {
+        return Err(efault());
+    }
+    Ok(phys)
+}
+
 /// Copy `data` into a validated writable user range of `root`.
 ///
 /// The caller must have `root` installed in CR3 and must not hold a lock that
@@ -169,13 +198,8 @@ pub fn write_user_bytes<M: PageTableMemory>(
     if data.is_empty() {
         return Ok(());
     }
-    // SAFETY: the range was validated as writable user memory mapped in the
-    // active address space; the kernel copies exactly `data.len()` bytes and
-    // does not retain the pointer.
-    unsafe {
-        core::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-    }
-    Ok(())
+    crate::user_copy::copy_to_user_with(memory, &crate::user_copy::DirectMap, root, ptr, data)
+        .map_err(|_| efault())
 }
 
 /// Clone both user regions of `parent_root` into a new address space.
@@ -344,6 +368,7 @@ pub fn protect_user_range<M: PageTableMemory>(
             Ok(leaf) if leaf.is_user() || high_region => {}
             Ok(_) => return Err(KernelError::NotFound),
             Err(WalkError::Huge) => return Err(KernelError::NotSupported),
+            Err(WalkError::Supervisor) => return Err(KernelError::NotFound),
             // High mappings are demand-paged for anonymous and private file
             // VMAs; a missing leaf is not an error, the fault handler uses the
             // VMA protection when it materializes the page.
@@ -362,6 +387,7 @@ pub fn protect_user_range<M: PageTableMemory>(
                     PageTableEntry::from_bits(protected_bits(entry, flags));
             }
             Err(WalkError::Missing) if high_region => {}
+            Err(WalkError::Supervisor) => return Err(KernelError::NotFound),
             Err(error) => return Err(KernelError::from(error)),
         }
         page += PAGE_BYTES;
@@ -399,7 +425,7 @@ where
     let mut page = start;
     while page < end {
         match leaf_slot(memory, root, page) {
-            Ok(_) | Err(WalkError::Missing) => {}
+            Ok(_) | Err(WalkError::Missing | WalkError::Supervisor) => {}
             Err(WalkError::Huge) => return Err(KernelError::NotSupported),
         }
         page += PAGE_BYTES;
@@ -417,7 +443,7 @@ where
                     frames.free_frame(Frame(entry.address()));
                 }
             }
-            Err(WalkError::Missing) => {}
+            Err(WalkError::Missing | WalkError::Supervisor) => {}
             Err(WalkError::Huge) => return Err(KernelError::NotSupported),
         }
         page += PAGE_BYTES;
@@ -660,6 +686,7 @@ fn repoint(entry: PageTableEntry, frame: Frame) -> PageTableEntry {
 enum WalkError {
     Missing,
     Huge,
+    Supervisor,
 }
 
 fn walk_leaf<M: PageTableMemory>(
@@ -705,10 +732,55 @@ fn leaf_slot<M: PageTableMemory>(
     Ok((pt, index, leaf))
 }
 
+/// Walk a user address requiring `USER` on every paging level.
+fn leaf_slot_effective<M: PageTableMemory>(
+    memory: &M,
+    root: Frame,
+    addr: u64,
+) -> Result<(Frame, usize, PageTableEntry), WalkError> {
+    let pml4 = memory.table(root).entries[pml4_index(addr)];
+    if !pml4.is_present() {
+        return Err(WalkError::Missing);
+    }
+    if pml4.is_huge() {
+        return Err(WalkError::Huge);
+    }
+    if !pml4.is_user() {
+        return Err(WalkError::Supervisor);
+    }
+    let pdpt = memory.table(Frame(pml4.address())).entries[pdpt_index(addr)];
+    if !pdpt.is_present() {
+        return Err(WalkError::Missing);
+    }
+    if pdpt.is_huge() {
+        return Err(WalkError::Huge);
+    }
+    if !pdpt.is_user() {
+        return Err(WalkError::Supervisor);
+    }
+    let pd = memory.table(Frame(pdpt.address())).entries[pd_index(addr)];
+    if !pd.is_present() {
+        return Err(WalkError::Missing);
+    }
+    if pd.is_huge() {
+        return Err(WalkError::Huge);
+    }
+    if !pd.is_user() {
+        return Err(WalkError::Supervisor);
+    }
+    let pt = Frame(pd.address());
+    let index = pt_index(addr);
+    let leaf = memory.table(pt).entries[index];
+    if !leaf.is_present() {
+        return Err(WalkError::Missing);
+    }
+    Ok((pt, index, leaf))
+}
+
 impl From<WalkError> for KernelError {
     fn from(error: WalkError) -> Self {
         match error {
-            WalkError::Missing => KernelError::NotFound,
+            WalkError::Missing | WalkError::Supervisor => KernelError::NotFound,
             WalkError::Huge => KernelError::NotSupported,
         }
     }

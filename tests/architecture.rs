@@ -1053,3 +1053,122 @@ fn write_execute_default_policy_is_not_allow_user() {
         "abi-linux/src/linux_entry.rs must install WriteExecutePolicy::AllowUser"
     );
 }
+
+fn contains_ident_word(text: &str, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    let needle = word.as_bytes();
+    let mut offset = 0usize;
+    while let Some(found) = text[offset..].find(word) {
+        let start = offset + found;
+        let end = start + needle.len();
+        let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let after_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + needle.len();
+    }
+    false
+}
+
+#[test]
+fn service_and_neutral_crates_have_no_unsafe_production_code() {
+    let root = workspace_root();
+    let manifests = collect_manifests(&root);
+    for package in [
+        "kernel-services",
+        "kernel-fs",
+        "kernel-net",
+        "kernel-drivers",
+        "kernel-gfx",
+        "kernel-libs",
+    ] {
+        let (dir, _) = manifests
+            .get(package)
+            .unwrap_or_else(|| panic!("missing package {package}"));
+        let mut files = Vec::new();
+        production_source_files(&dir.join("src"), &mut files);
+        files.sort();
+        for file in files {
+            let text = production_text(&file);
+            assert!(
+                !contains_ident_word(&text, "unsafe"),
+                "{}: production code outside the core TCB contains unsafe",
+                file.display()
+            );
+        }
+    }
+    let core_mapper = production_text(&root.join("repos/core/src/mmio_mapper.rs"));
+    assert!(core_mapper.contains("unsafe impl MmioMapper"));
+    let services_mapper = production_text(&root.join("repos/services/src/mmio_mapper.rs"));
+    assert!(!services_mapper.contains("unsafe"));
+    assert!(services_mapper.contains("install_frame_hook"));
+}
+
+#[test]
+fn exec_aslr_uses_csprng_for_image_and_stack_slides() {
+    let root = workspace_root();
+    let exec = production_text(&root.join("repos/services/src/exec/mod.rs"));
+    for token in [
+        "plan_main_image_aslr",
+        "plan_interp_image_aslr",
+        "build_stack_with_top",
+        "random_u64",
+    ] {
+        assert!(exec.contains(token), "exec/mod.rs must contain {token}");
+    }
+    let user = production_text(&root.join("repos/services/src/user.rs"));
+    assert!(user.contains("random_u64"));
+    assert!(user.contains("USER_STACK_TOP - slide_pages"));
+    let dynamic = production_text(&root.join("repos/services/src/dynamic/mod.rs"));
+    assert!(dynamic.contains("plan_main_image_aslr"));
+    assert!(dynamic.contains("plan_interp_image_aslr"));
+}
+
+#[test]
+fn proc_fd_magic_paths_use_service_hooks_and_open_flags() {
+    let root = workspace_root();
+    let path = production_text(&root.join("repos/abi-linux/src/dispatch/fs/path.rs"));
+    assert!(path.contains("LINUX_O_EMPTYPATH"));
+    assert!(path.contains("proc_fd_recorded_target"));
+    let fs_extra = production_text(&root.join("repos/abi-linux/src/dispatch/fs_extra/mod.rs"));
+    assert!(fs_extra.contains("LINUX_O_EMPTYPATH"));
+    let process = production_text(&root.join("repos/abi-linux/src/dispatch/process.rs"));
+    assert!(process.contains("sys_execveat"));
+    let fd_open = production_text(&root.join("repos/services/src/fd/ops/open.rs"));
+    assert!(fd_open.contains("fd_reopen"));
+    let inotify = production_text(&root.join("repos/services/src/fd/inotify.rs"));
+    assert!(inotify.contains("fd_inotify_add_watch_fd"));
+    let mount = production_text(&root.join("repos/abi-linux/src/dispatch/fs/mount.rs"));
+    assert!(mount.contains("resolve_mount_path"));
+}
+
+#[test]
+fn iommu_devices_restrict_dma_before_bus_mastering() {
+    let root = workspace_root();
+    for relative in [
+        "repos/services/src/e1000e.rs",
+        "repos/services/src/nvme.rs",
+        "repos/services/src/input/xhci.rs",
+    ] {
+        let text = production_text(&root.join(relative));
+        assert!(
+            text.contains("restrict_device_dma"),
+            "{relative} must install a restricted DMA domain"
+        );
+        let restrict = text.find("restrict_device_dma").expect("restrict call");
+        let enable = text
+            .rfind("enable_pci(")
+            .or_else(|| text.rfind("enable_bus_master("))
+            .expect("enable call");
+        assert!(
+            restrict < enable,
+            "{relative} must restrict DMA before enabling bus mastering"
+        );
+    }
+    let iommu = production_text(&root.join("repos/services/src/iommu.rs"));
+    assert!(iommu.contains("poll_faults"));
+    assert!(iommu.contains("restrict_device_dma_areas"));
+    let vtd = production_text(&root.join("repos/drivers/src/vtd.rs"));
+    assert!(vtd.contains("root_context_table_is_shared"));
+}

@@ -23,7 +23,7 @@
 
 use core::cell::UnsafeCell;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
 use super::exceptions::InterruptFrame;
 use super::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
@@ -83,6 +83,49 @@ pub enum RegisterSlot {
 }
 
 impl RegisterSlot {
+    /// Compact four-bit identity used by the lock-free layout snapshot.
+    const fn encode(self) -> u32 {
+        match self {
+            Self::R15 => 0,
+            Self::R14 => 1,
+            Self::R13 => 2,
+            Self::R12 => 3,
+            Self::R11 => 4,
+            Self::R10 => 5,
+            Self::R9 => 6,
+            Self::R8 => 7,
+            Self::Rbp => 8,
+            Self::Rdi => 9,
+            Self::Rsi => 10,
+            Self::Rdx => 11,
+            Self::Rcx => 12,
+            Self::Rbx => 13,
+            Self::Rax => 14,
+        }
+    }
+
+    /// Decode a four-bit identity; unknown bits fall back to `Rax`.
+    const fn decode(bits: u32) -> Self {
+        match bits {
+            0 => Self::R15,
+            1 => Self::R14,
+            2 => Self::R13,
+            3 => Self::R12,
+            4 => Self::R11,
+            5 => Self::R10,
+            6 => Self::R9,
+            7 => Self::R8,
+            8 => Self::Rbp,
+            9 => Self::Rdi,
+            10 => Self::Rsi,
+            11 => Self::Rdx,
+            12 => Self::Rcx,
+            13 => Self::Rbx,
+            14 => Self::Rax,
+            _ => Self::Rax,
+        }
+    }
+
     /// Read this register from `frame`.
     pub const fn read(self, frame: &InterruptFrame) -> u64 {
         match self {
@@ -185,6 +228,38 @@ impl SyscallEntryLayout {
     pub fn write_result(&self, frame: &mut InterruptFrame, result: i64) {
         self.result.write(frame, result as u64);
     }
+
+    /// Pack the number/result/argument register selection into one word.
+    const fn pack_registers(&self) -> u32 {
+        let mut packed = self.number.encode() | (self.result.encode() << 4);
+        let mut index = 0usize;
+        while index < self.args.len() {
+            packed |= self.args[index].encode() << (8 + (index as u32) * 4);
+            index += 1;
+        }
+        packed
+    }
+}
+
+/// Decode `(number, args, result)` from a packed register layout.
+const fn decode_register_layout(packed: u32) -> (RegisterSlot, [RegisterSlot; 6], RegisterSlot) {
+    (
+        RegisterSlot::decode(packed & 0xf),
+        [
+            RegisterSlot::decode((packed >> 8) & 0xf),
+            RegisterSlot::decode((packed >> 12) & 0xf),
+            RegisterSlot::decode((packed >> 16) & 0xf),
+            RegisterSlot::decode((packed >> 20) & 0xf),
+            RegisterSlot::decode((packed >> 24) & 0xf),
+            RegisterSlot::decode((packed >> 28) & 0xf),
+        ],
+        decode_result_slot(packed),
+    )
+}
+
+/// Decode the result register from a packed register layout.
+const fn decode_result_slot(packed: u32) -> RegisterSlot {
+    RegisterSlot::decode((packed >> 4) & 0xf)
 }
 
 /// Initial user `RFLAGS` for a program entered through `iretq`.
@@ -209,8 +284,19 @@ pub type Int80Hook = fn(&mut InterruptFrame);
 /// Registered handler; zero means "none".
 static HANDLER: AtomicUsize = AtomicUsize::new(0);
 
-/// Active software entry convention and `FMASK`; neutral by default.
-static ENTRY_LAYOUT: SpinLock<SyscallEntryLayout> = SpinLock::new(SyscallEntryLayout::NEUTRAL);
+/// Packed register mapping of the active layout, neutral by default.
+///
+/// A single atomic keeps the syscall entry and `set_frame_result` fast paths
+/// lock-free and tear-free. `fmask` is published together with the register
+/// mapping through [`ENTRY_LAYOUT_SEQ`].
+const NEUTRAL_PACKED_REGISTERS: u32 = SyscallEntryLayout::NEUTRAL.pack_registers();
+static ENTRY_LAYOUT_REGS: AtomicU32 = AtomicU32::new(NEUTRAL_PACKED_REGISTERS);
+/// `FMASK` paired with [`ENTRY_LAYOUT_REGS`]; neutral by default.
+static ENTRY_LAYOUT_FMASK: AtomicU64 = AtomicU64::new(NEUTRAL_FMASK);
+/// Sequence counter for coherent layout snapshots: odd while publishing.
+static ENTRY_LAYOUT_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Serializes the rare [`set_entry_layout`] writers.
+static ENTRY_LAYOUT_WRITER: SpinLock<()> = SpinLock::new(());
 
 /// Registered exit hook; zero means identity.
 static EXIT_HOOK: AtomicUsize = AtomicUsize::new(0);
@@ -230,9 +316,31 @@ pub fn set_handler(handler: SyscallHandler) {
     HANDLER.store(handler as usize, Ordering::Release);
 }
 
-/// Return the active syscall entry layout.
+/// Return a coherent snapshot of the active syscall entry layout.
+///
+/// Reads use the sequence-locked `(registers, fmask)` pair so a concurrent
+/// layout update can never return a torn combination. The syscall hot path
+/// does not call this function: it loads the packed register atomic directly.
 pub fn entry_layout() -> SyscallEntryLayout {
-    *ENTRY_LAYOUT.lock()
+    loop {
+        let seq = ENTRY_LAYOUT_SEQ.load(Ordering::SeqCst);
+        if !seq.is_multiple_of(2) {
+            core::hint::spin_loop();
+            continue;
+        }
+        let packed = ENTRY_LAYOUT_REGS.load(Ordering::SeqCst);
+        let fmask = ENTRY_LAYOUT_FMASK.load(Ordering::SeqCst);
+        fence(Ordering::Acquire);
+        if ENTRY_LAYOUT_SEQ.load(Ordering::SeqCst) == seq {
+            let (number, args, result) = decode_register_layout(packed);
+            return SyscallEntryLayout {
+                number,
+                args,
+                result,
+                fmask,
+            };
+        }
+    }
 }
 
 /// Install the software syscall entry layout used by subsequent entries.
@@ -243,7 +351,14 @@ pub fn entry_layout() -> SyscallEntryLayout {
 /// been initialized, the new `FMASK` is programmed immediately; callers must
 /// not change it while another CPU is inside a syscall.
 pub fn set_entry_layout(layout: SyscallEntryLayout) {
-    *ENTRY_LAYOUT.lock() = layout;
+    {
+        let _guard = ENTRY_LAYOUT_WRITER.lock();
+        let seq = ENTRY_LAYOUT_SEQ.load(Ordering::Relaxed);
+        ENTRY_LAYOUT_SEQ.store(seq.wrapping_add(1), Ordering::SeqCst);
+        ENTRY_LAYOUT_REGS.store(layout.pack_registers(), Ordering::SeqCst);
+        ENTRY_LAYOUT_FMASK.store(layout.fmask, Ordering::SeqCst);
+        ENTRY_LAYOUT_SEQ.store(seq.wrapping_add(2), Ordering::SeqCst);
+    }
     #[cfg(all(target_arch = "x86_64", not(test)))]
     if INIT.is_completed() {
         // SAFETY: CPL0 context updating the architectural FMASK MSR for the
@@ -491,14 +606,22 @@ pub unsafe extern "sysv64" fn x86_64_syscall_dispatch(
         // the kernel stack and passes its address in RDI; the pointer stays
         // valid for the whole call and is not aliased.
         let current = unsafe { &mut *frame };
-        let layout = entry_layout();
-        let number = layout.number(current);
-        let args = layout.args(current);
+        let (number_slot, arg_slots, result_slot) =
+            decode_register_layout(ENTRY_LAYOUT_REGS.load(Ordering::Acquire));
+        let number = number_slot.read(current);
+        let args = [
+            arg_slots[0].read(current),
+            arg_slots[1].read(current),
+            arg_slots[2].read(current),
+            arg_slots[3].read(current),
+            arg_slots[4].read(current),
+            arg_slots[5].read(current),
+        ];
         let result = match call_registered(number, args) {
             Some(result) => result,
             None => KernelError::NotSupported.as_status(),
         };
-        layout.write_result(current, result);
+        result_slot.write(current, result as u64);
     }
 
     let raw_hook = EXIT_HOOK.load(Ordering::Acquire);
@@ -528,12 +651,12 @@ pub fn set_frame_result(frame: *mut InterruptFrame, result: i64) {
     if frame.is_null() {
         return;
     }
-    let layout = entry_layout();
+    let result_slot = decode_result_slot(ENTRY_LAYOUT_REGS.load(Ordering::Acquire));
     // SAFETY: the caller passes a non-null frame produced by the syscall entry
     // or a hook; writing the configured result register does not move or alias
     // the frame.
     unsafe {
-        layout.write_result(&mut *frame, result);
+        result_slot.write(&mut *frame, result as u64);
     }
 }
 
@@ -670,7 +793,8 @@ pub fn dispatch_int80(frame: &mut InterruptFrame) {
         return;
     }
 
-    entry_layout().write_result(frame, KernelError::NotSupported.as_status());
+    let result_slot = decode_result_slot(ENTRY_LAYOUT_REGS.load(Ordering::Acquire));
+    result_slot.write(frame, KernelError::NotSupported.as_status() as u64);
 }
 
 fn halt() -> ! {
@@ -698,11 +822,8 @@ x86_64_syscall_entry:
     mov qword ptr gs:[0], rsp
     mov rsp, qword ptr gs:[8]
 
-    /* FMASK clears AC on entry; restore it while SMAP is enabled so the
-       existing user-copy helpers can access validated user pages. */
-    pushfq
-    or qword ptr [rsp], 0x40000
-    popfq
+    /* FMASK clears AC and IF on entry; the kernel keeps AC clear and copies
+       validated user pages through supervisor aliases (SMAP stays active). */
 
     /* Build the canonical InterruptFrame, highest address first:
        ss, rsp, rflags, cs, rip, error, vector, rax, rbx, rcx, rdx, rsi,
@@ -867,7 +988,7 @@ mod tests {
         EXIT_HOOK.store(0, Ordering::Release);
         INT80_HOOK.store(0, Ordering::Release);
         CURRENT_FRAME.store(0, Ordering::Release);
-        *ENTRY_LAYOUT.lock() = SyscallEntryLayout::NEUTRAL;
+        set_entry_layout(SyscallEntryLayout::NEUTRAL);
     }
 
     fn int80_probe_hook(frame: &mut InterruptFrame) {
@@ -1134,6 +1255,100 @@ mod tests {
         assert_eq!(frame.r15, 31);
         assert_eq!(frame.rax, 0);
         reset_globals();
+    }
+
+    #[test]
+    fn entry_layout_defaults_to_neutral_after_reset() {
+        let _guard = TEST_LOCK.lock();
+        reset_globals();
+        assert_eq!(entry_layout(), SyscallEntryLayout::NEUTRAL);
+        assert_eq!(entry_layout().fmask, NEUTRAL_FMASK);
+        assert_eq!(
+            decode_register_layout(ENTRY_LAYOUT_REGS.load(Ordering::Acquire)),
+            (
+                RegisterSlot::Rax,
+                SyscallEntryLayout::NEUTRAL.args,
+                RegisterSlot::Rax
+            )
+        );
+    }
+
+    #[test]
+    fn entry_layout_snapshot_roundtrips_every_register_slot() {
+        let _guard = TEST_LOCK.lock();
+        reset_globals();
+        let slots = [
+            RegisterSlot::R15,
+            RegisterSlot::R14,
+            RegisterSlot::R13,
+            RegisterSlot::R12,
+            RegisterSlot::R11,
+            RegisterSlot::R10,
+            RegisterSlot::R9,
+            RegisterSlot::R8,
+            RegisterSlot::Rbp,
+            RegisterSlot::Rdi,
+            RegisterSlot::Rsi,
+            RegisterSlot::Rdx,
+            RegisterSlot::Rcx,
+            RegisterSlot::Rbx,
+            RegisterSlot::Rax,
+        ];
+        for (index, number) in slots.iter().enumerate() {
+            let layout = SyscallEntryLayout {
+                number: *number,
+                args: [
+                    slots[(index + 1) % slots.len()],
+                    slots[(index + 2) % slots.len()],
+                    slots[(index + 3) % slots.len()],
+                    slots[(index + 4) % slots.len()],
+                    slots[(index + 5) % slots.len()],
+                    slots[(index + 6) % slots.len()],
+                ],
+                result: slots[(index + 7) % slots.len()],
+                fmask: 0x0025_7fd5 ^ index as u64,
+            };
+            set_entry_layout(layout);
+            assert_eq!(entry_layout(), layout);
+            let packed = layout.pack_registers();
+            assert_eq!(
+                decode_register_layout(packed),
+                (layout.number, layout.args, layout.result)
+            );
+            assert_eq!(
+                decode_result_slot(packed),
+                layout.result,
+                "result slot {index}"
+            );
+        }
+        reset_globals();
+    }
+
+    #[test]
+    fn set_frame_result_follows_the_configured_result_slot() {
+        let _guard = TEST_LOCK.lock();
+        reset_globals();
+        let custom = SyscallEntryLayout {
+            number: RegisterSlot::Rax,
+            args: SyscallEntryLayout::NEUTRAL.args,
+            result: RegisterSlot::R15,
+            fmask: NEUTRAL_FMASK,
+        };
+        set_entry_layout(custom);
+        let mut frame = zeroed_frame();
+        frame.rax = 0x11;
+        frame.r15 = 0x22;
+        set_frame_result(&mut frame, -38);
+        assert_eq!(frame.r15, (-38i64) as u64);
+        assert_eq!(frame.rax, 0x11);
+
+        set_frame_result(core::ptr::null_mut(), 7);
+
+        reset_globals();
+        assert_eq!(entry_layout(), SyscallEntryLayout::NEUTRAL);
+        set_frame_result(&mut frame, 9);
+        assert_eq!(frame.rax, 9);
+        assert_eq!(frame.r15, (-38i64) as u64);
     }
 
     #[test]

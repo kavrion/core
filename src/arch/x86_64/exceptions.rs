@@ -249,10 +249,11 @@ isr\vector:
 
 isr_common:
     cld
-    /* Re-establish RFLAGS.AC for kernel-mode user copies when SMAP is active;
+    /* Clear RFLAGS.AC: interrupts and exceptions from ring 3 can carry a
+       user-controlled AC bit, and SMAP must stay effective in the kernel.
        iretq restores the interrupted user RFLAGS afterwards. */
     pushfq
-    or qword ptr [rsp], 0x40000
+    and dword ptr [rsp], 0xfffbffff
     popfq
     push rax
     push rbx
