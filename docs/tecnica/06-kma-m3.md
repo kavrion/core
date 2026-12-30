@@ -207,7 +207,7 @@ con cobertura (`cargo-fuzz`/AFL) que sigue pendiente para hardware/CI.
 | `src/kma/tests/telemetry.rs` (1) | Stats, eventos, anillo acotado y líneas de log. |
 | `src/kma/tests/fuzz.rs` (4) | Mutaciones deterministas y entradas malformadas del parser/cargador. |
 
-Total de `kernel-core`: 230 tests de host en `src/` + 5 tests de arquitectura
+Total de `kernel-core`: 231 tests de host en `src/` + 25 tests de arquitectura
 (`repos/core/tests/architecture.rs`) a fecha de este documento.
 
 ## 7. Límites pendientes y honestidad de fase

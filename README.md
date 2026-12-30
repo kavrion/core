@@ -9,14 +9,17 @@ con page cache compartida y job control de PTY; KMA-M0..M3 implementados y
 `KmaManager` integrado en el arranque; reloj monótono TSC calibrado con PIT
 (IF=0). Repositorio `repos/core` (package `kernel-core`), con dependencia
 neutral `kavrion-abi` (`repos/abi`) y error `KvError`/`KvResult` (alias
-`KernelError`/`KernelResult`), sin `errno` Linux. 230 tests de host en `src/` +
-5 tests de arquitectura en `tests/architecture.rs` (grafo de los 7 servicios
-incluido `kernel-services`, dep opcional `abi-linux` de `kernel` y features
-default `abi-native` sin `abi-linux`). La entrada `syscall` usa un
-`SyscallEntryLayout` configurable (registros y `FMASK`; default neutral KNA-1
-`rax`/`rdi,rsi,rdx,r10,r8,r9`/`rax`) que cada perfil instala; la política W^X
-(`policy::WriteExecutePolicy`) es estricta en el perfil nativo y el adaptador
-de compatibilidad puede relajar solo hojas `USER`. El puente `int 0x80` es
+`KernelError`/`KernelResult`), sin `errno` Linux. 231 tests de host en `src/` +
+25 tests de arquitectura en `tests/architecture.rs` (grafo de los 7 servicios
+e `kernel-services`, dep opcional `abi-linux` de `kernel`, features default
+`abi-native` sin `abi-linux`, imports reales y restos extraídos de la pasada de
+neutralización). La fachada neutral `arch` expone `TaskFrame`, `USER_BASE`,
+`USER_LIMIT` y helpers de frame/timer/TSS sin filtrar `arch::x86_64` a los
+servicios. La entrada `syscall` usa un `SyscallEntryLayout` configurable
+(registros y `FMASK`; default neutral KNA-1 `rax`/`rdi,rsi,rdx,r10,r8,r9`/`rax`)
+que cada perfil instala; la política W^X (`policy::WriteExecutePolicy`) tiene
+default `Strict` y `AllowUser` solo lo instala `abi-linux/src/linux_entry.rs`
+(con la restricción de su capa VMA a anónimo privado). El puente `int 0x80` es
 neutral: `set_int80_hook`/`clear_int80_hook` (`Int80Hook = fn(&mut
 InterruptFrame)`) y fallback `KernelError::NotSupported.as_status()` en el
 registro de resultado configurado.

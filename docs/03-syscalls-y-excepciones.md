@@ -10,6 +10,11 @@ estática de 16 KiB y los MSR (`EFER.SCE`, `STAR`, `LSTAR`, `FMASK`,
 `GS_BASE`, `KERNEL_GS_BASE`). El handler se registra con
 `arch::set_syscall_handler`.
 
+Los servicios usan la fachada neutral `arch` (`TaskFrame`, `USER_BASE`,
+`USER_LIMIT`, `read_frame`/`write_frame`/`reset_frame_for_exec`,
+`set_frame_result`, `set_kernel_rsp0` y hooks) en lugar de importar
+`arch::x86_64`.
+
 La convención de registros y el `FMASK` son política configurable:
 `SyscallEntryLayout` (`RegisterSlot` para número, seis argumentos y resultado,
 más `fmask`) con default neutral `SyscallEntryLayout::NEUTRAL` (número en

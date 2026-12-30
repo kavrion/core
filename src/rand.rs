@@ -5,7 +5,9 @@
 //! them; callers can also mix virtio-rng, TPM or boot metadata with
 //! [`add_entropy`]. Until enough credit has been accumulated [`fill_bytes`]
 //! reports failure and only [`fill_bytes_insecure`] produces output, matching
-//! the `getrandom` `GRND_INSECURE` distinction.
+//! the `getrandom` `GRND_INSECURE` distinction. Insecure output is still
+//! refused until at least one non-empty entropy input has been mixed: zero
+//! credit never marks the DRBG ready.
 //!
 //! The DRBG state is a ChaCha20 key/nonce/counter triple. Each entropy input
 //! is absorbed by running a ChaCha20 block and XORing the input into the next
@@ -29,6 +31,7 @@ struct Drbg {
     counter: u32,
     blocks: u32,
     credit_bits: u32,
+    seeded: bool,
     ready: bool,
 }
 
@@ -49,6 +52,7 @@ impl Drbg {
             counter: 0,
             blocks: 0,
             credit_bits: 0,
+            seeded: false,
             ready: false,
         }
     }
@@ -128,9 +132,11 @@ impl Drbg {
     }
 
     fn add(&mut self, bytes: &[u8], credit_bits: u32) {
-        if !bytes.is_empty() {
-            self.absorb(bytes);
+        if bytes.is_empty() {
+            return;
         }
+        self.absorb(bytes);
+        self.seeded = true;
         self.credit_bits = self
             .credit_bits
             .saturating_add(credit_bits)
@@ -141,7 +147,7 @@ impl Drbg {
     }
 
     fn fill(&mut self, buffer: &mut [u8], allow_unready: bool) -> bool {
-        if !self.ready && !allow_unready {
+        if !self.seeded || (!self.ready && !allow_unready) {
             return false;
         }
         for chunk in buffer.chunks_mut(64) {
@@ -204,7 +210,8 @@ pub(crate) fn chacha20_block(key: &[u32; 8], counter: u32, nonce: &[u32; 3], out
 ///
 /// `credit_bits` is the conservative entropy estimate for `bytes`; hardware
 /// or device inputs should pass 256 for a 32-byte seed, boot metadata passes 0
-/// unless it came from a trusted random source.
+/// unless it came from a trusted random source. Empty input is ignored and a
+/// zero-credit mix seeds only the insecure stream, never marking it ready.
 pub fn add_entropy(bytes: &[u8], credit_bits: u32) {
     DRBG.lock().add(bytes, credit_bits);
 }
@@ -220,7 +227,7 @@ pub fn entropy_bits() -> u32 {
     DRBG.lock().credit_bits
 }
 
-/// Fill `buffer` from the CSPRNG, failing when not yet ready.
+/// Fill `buffer` from the CSPRNG, failing until full credit is accumulated.
 pub fn fill_bytes(buffer: &mut [u8]) -> bool {
     DRBG.lock().fill(buffer, false)
 }
@@ -229,9 +236,25 @@ pub fn fill_bytes(buffer: &mut [u8]) -> bool {
 ///
 /// This is the `GRND_INSECURE` path: output still comes from the ChaCha20
 /// DRBG seeded with whatever boot/hardware entropy was mixed in, but callers
-/// must not treat it as fully unpredictable.
+/// must not treat it as fully unpredictable. If no entropy has been mixed yet,
+/// a zero-credit timing sample is absorbed first so output never comes from
+/// the fixed initial state; readiness is still not claimed.
 pub fn fill_bytes_insecure(buffer: &mut [u8]) {
-    let _ = DRBG.lock().fill(buffer, true);
+    let mut state = DRBG.lock();
+    if !state.seeded {
+        let timing = timing_sample();
+        state.add(&timing, 0);
+    }
+    let _ = state.fill(buffer, true);
+}
+
+fn timing_sample() -> [u8; 32] {
+    let mut timing = [0u8; 32];
+    for chunk in timing.chunks_mut(8) {
+        chunk.copy_from_slice(&crate::cpu::rdtsc().to_le_bytes());
+    }
+    timing[24..32].copy_from_slice(&crate::cpu::read_rsp().to_le_bytes());
+    timing
 }
 
 #[cfg(all(target_arch = "x86_64", not(test)))]
@@ -325,11 +348,7 @@ pub fn seed_from_hardware() -> bool {
             }
         }
     }
-    let mut timing = [0u8; 32];
-    for chunk in timing.chunks_mut(8) {
-        let sample = crate::cpu::rdtsc();
-        chunk.copy_from_slice(&sample.to_le_bytes());
-    }
+    let timing = timing_sample();
     let state = &mut *DRBG.lock();
     if collected > 0 {
         let credit = u32::try_from(collected)
@@ -375,13 +394,22 @@ mod tests {
         let mut drbg = Drbg::new();
         let mut buffer = [0u8; 16];
         assert!(!drbg.fill(&mut buffer, false));
-        drbg.fill(&mut buffer, true);
-        assert!(buffer.iter().any(|byte| *byte != 0));
+        assert!(!drbg.fill(&mut buffer, true));
+        assert_eq!(buffer, [0u8; 16]);
 
         let mut seed = [0u8; 32];
         for (index, byte) in seed.iter_mut().enumerate() {
             *byte = index as u8;
         }
+        drbg.add(&seed, 0);
+        assert!(drbg.seeded);
+        assert!(!drbg.ready);
+        assert_eq!(drbg.credit_bits, 0);
+        assert!(!drbg.fill(&mut buffer, false));
+        assert_eq!(buffer, [0u8; 16]);
+        assert!(drbg.fill(&mut buffer, true));
+        assert!(buffer.iter().any(|byte| *byte != 0));
+
         drbg.add(&seed, READY_BITS);
         assert!(drbg.ready);
         assert_eq!(drbg.credit_bits, READY_BITS);
@@ -392,6 +420,41 @@ mod tests {
         assert!(drbg.fill(&mut second, false));
         assert_ne!(first, second);
         assert_ne!(drbg.key, Drbg::new().key);
+    }
+
+    #[test]
+    fn zero_credit_and_empty_inputs_never_mark_the_drbg_ready() {
+        let mut drbg = Drbg::new();
+        let mut buffer = [0u8; 16];
+        drbg.add(&[], READY_BITS);
+        assert!(!drbg.seeded);
+        assert!(!drbg.ready);
+        assert_eq!(drbg.credit_bits, 0);
+        assert!(!drbg.fill(&mut buffer, false));
+        assert!(!drbg.fill(&mut buffer, true));
+
+        drbg.add(b"weak boot metadata", 0);
+        assert!(drbg.seeded);
+        assert!(!drbg.ready);
+        assert_eq!(drbg.credit_bits, 0);
+        assert!(!drbg.fill(&mut buffer, false));
+        assert_eq!(buffer, [0u8; 16]);
+        assert!(drbg.fill(&mut buffer, true));
+        assert!(buffer.iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn fill_requires_ready_bits_to_be_accumulated() {
+        let mut drbg = Drbg::new();
+        let mut buffer = [0u8; 16];
+        drbg.add(b"seed", READY_BITS - 1);
+        assert_eq!(drbg.credit_bits, READY_BITS - 1);
+        assert!(!drbg.ready);
+        assert!(!drbg.fill(&mut buffer, false));
+        drbg.add(b"more", 1);
+        assert_eq!(drbg.credit_bits, READY_BITS);
+        assert!(drbg.ready);
+        assert!(drbg.fill(&mut buffer, false));
     }
 
     #[test]

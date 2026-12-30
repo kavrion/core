@@ -96,15 +96,11 @@ impl BitmapFrameAllocator {
             return None;
         }
         let start = self.hint.min(MAX_FRAMES);
-        for index in start..MAX_FRAMES {
-            if self.take(index) {
-                return Some(Frame::from_number(index as u64));
-            }
-        }
-        for index in RESERVED_LOW_PAGES..start {
-            if self.take(index) {
-                return Some(Frame::from_number(index as u64));
-            }
+        let index = self
+            .find_free_in_range(start, MAX_FRAMES)
+            .or_else(|| self.find_free_in_range(RESERVED_LOW_PAGES, start))?;
+        if self.take(index) {
+            return Some(Frame::from_number(index as u64));
         }
         None
     }
@@ -120,32 +116,9 @@ impl BitmapFrameAllocator {
         if !self.initialized || count == 0 || count > self.free_frames {
             return None;
         }
-
-        let mut run_start = RESERVED_LOW_PAGES;
-        let mut run_len = 0usize;
-        for index in RESERVED_LOW_PAGES..MAX_FRAMES {
-            if self.is_used(index) {
-                run_len = 0;
-                continue;
-            }
-            if run_len == 0 {
-                run_start = index;
-            }
-            run_len += 1;
-            if run_len == count {
-                for frame in run_start..run_start + count {
-                    // The scan proved the bit is free, so `take` must succeed.
-                    let _ = self.take(frame);
-                }
-                self.hint = if run_start + count >= MAX_FRAMES {
-                    0
-                } else {
-                    run_start + count
-                };
-                return Some(Frame::from_number(run_start as u64));
-            }
-        }
-        None
+        let run_start = self.find_contiguous_free(count)?;
+        self.take_run(run_start, count);
+        Some(Frame::from_number(run_start as u64))
     }
 
     /// Free a frame. Releasing a mapped or aliased frame is a caller bug.
@@ -230,8 +203,114 @@ impl BitmapFrameAllocator {
         self.initialized
     }
 
-    fn is_used(&self, index: usize) -> bool {
-        self.used[index / 64] & (1u64 << (index % 64)) != 0
+    /// Lowest free bit in `start..end` using word-at-a-time scans.
+    fn find_free_in_range(&self, start: usize, end: usize) -> Option<usize> {
+        let end = end.min(MAX_FRAMES);
+        if start >= end {
+            return None;
+        }
+        let mut word_index = start / 64;
+        let last_word = (end - 1) / 64;
+        while word_index <= last_word {
+            let base = word_index * 64;
+            let mut valid = u64::MAX;
+            if base < start {
+                valid &= u64::MAX << (start - base);
+            }
+            let word_end = base + 64;
+            if word_end > end {
+                valid &= (1u64 << (end - base)) - 1;
+            }
+            let free = !self.used[word_index] & valid;
+            if free != 0 {
+                return Some(base + free.trailing_zeros() as usize);
+            }
+            word_index += 1;
+        }
+        None
+    }
+
+    /// First-fit free run of at least `count` bits above reserved pages.
+    fn find_contiguous_free(&self, count: usize) -> Option<usize> {
+        let mut run_start = RESERVED_LOW_PAGES;
+        let mut run_len = 0usize;
+        let mut word_index = RESERVED_LOW_PAGES / 64;
+        let last_word = MAX_FRAMES / 64;
+        while word_index < last_word {
+            let base = word_index * 64;
+            let valid_start = RESERVED_LOW_PAGES.saturating_sub(base);
+            let valid_end = core::cmp::min(64, MAX_FRAMES - base);
+            let valid_mask = if valid_start == 0 && valid_end == 64 {
+                u64::MAX
+            } else {
+                let low = if valid_start == 64 {
+                    0
+                } else {
+                    u64::MAX << valid_start
+                };
+                let high = if valid_end == 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << valid_end) - 1
+                };
+                low & high
+            };
+            let mut bits = !self.used[word_index] & valid_mask;
+            if bits == 0 {
+                run_len = 0;
+                word_index += 1;
+                continue;
+            }
+            if bits & 1 == 0 {
+                run_len = 0;
+            }
+            while bits != 0 {
+                let lead = bits.trailing_zeros() as usize;
+                let ones = (bits >> lead).trailing_ones() as usize;
+                if run_len == 0 {
+                    run_start = base + lead;
+                }
+                run_len += ones;
+                if run_len >= count {
+                    return Some(run_start);
+                }
+                let reached_word_end = valid_end == 64 && lead + ones == 64;
+                if ones == 64 {
+                    bits = 0;
+                } else {
+                    let run_mask = ((1u64 << ones) - 1) << lead;
+                    bits &= !run_mask;
+                }
+                if !reached_word_end {
+                    run_len = 0;
+                }
+            }
+            word_index += 1;
+        }
+        None
+    }
+
+    /// Mark a proven-free contiguous run used and publish the new hint.
+    fn take_run(&mut self, start: usize, count: usize) {
+        let end = start + count;
+        let mut index = start;
+        while index < end {
+            let word_index = index / 64;
+            let base = word_index * 64;
+            let from = index - base;
+            let to = core::cmp::min(end, base + 64) - base;
+            let low = if from == 0 {
+                u64::MAX
+            } else {
+                u64::MAX << from
+            };
+            let high = if to == 64 { u64::MAX } else { (1u64 << to) - 1 };
+            self.used[word_index] |= low & high;
+            index = base + to;
+        }
+        self.free_frames -= count;
+        self.allocated_frames += count;
+        self.hint = if end >= MAX_FRAMES { 0 } else { end };
     }
 
     fn take(&mut self, index: usize) -> bool {
@@ -468,5 +547,121 @@ mod tests {
         assert_eq!(allocator.double_frees(), 0);
         assert_eq!(allocator.invalid_frees(), 0);
         assert_eq!(allocator.free_frames(), 2);
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn region(start: u64, len: u64, kind: MemoryKind) -> MemoryRegion {
+        MemoryRegion { start, len, kind }
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn perf_sparse_16gib_alloc_loop() {
+        let high_frame = (MAX_FRAMES - 1024) as u64;
+        let start = high_frame * PAGE_SIZE as u64;
+        let regions = [region(
+            start,
+            1024 * PAGE_SIZE as u64,
+            MemoryKind::Conventional,
+        )];
+        let mut allocator = BitmapFrameAllocator::new();
+        allocator.init(&regions).unwrap();
+        let mut samples = [0u128; 3];
+        let mut checksum = 0u64;
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..16 {
+                let frame = allocator.alloc_contiguous(1).unwrap();
+                checksum = checksum.wrapping_add(frame.number());
+            }
+            *sample = start.elapsed().as_nanos();
+        }
+        samples.sort_unstable();
+        assert_ne!(checksum, 0);
+        println!(
+            "perf_sparse_16gib_alloc_loop_16 alloc_contiguous median_ns={} samples={:?}",
+            samples[1], samples
+        );
+    }
+}
+
+#[cfg(test)]
+mod word_scan_tests {
+    use super::*;
+
+    fn region(start: u64, len: u64, kind: MemoryKind) -> MemoryRegion {
+        MemoryRegion { start, len, kind }
+    }
+
+    #[test]
+    fn alloc_frame_walks_across_word_boundaries_in_order() {
+        let regions = [region(0x10_0000, 0x4_2000, MemoryKind::Conventional)];
+        let mut allocator = BitmapFrameAllocator::new();
+        allocator.init(&regions).unwrap();
+        assert_eq!(allocator.free_frames(), 0x42);
+        for expected in 0x100..0x142u64 {
+            assert_eq!(allocator.alloc_frame().unwrap().number(), expected);
+        }
+        assert!(allocator.alloc_frame().is_none());
+        assert_eq!(allocator.allocated_frames(), 0x42);
+    }
+
+    #[test]
+    fn alloc_contiguous_finds_unaligned_run_across_words() {
+        let regions = [region(0x10_0000, 0x10_0000, MemoryKind::Conventional)];
+        let mut allocator = BitmapFrameAllocator::new();
+        allocator.init(&regions).unwrap();
+        // Leave one 130-frame free run starting at frame 0x13b.
+        allocator.reserve_range(0x10_0000, 0x3b000);
+        allocator.reserve_range(0x1bd000, 0x43000);
+        assert_eq!(allocator.free_frames(), 130);
+
+        assert_eq!(allocator.alloc_contiguous(131), None);
+        let first = allocator.alloc_contiguous(64).unwrap();
+        assert_eq!(first.number(), 0x13b);
+        assert_eq!(allocator.free_frames(), 66);
+
+        let second = allocator.alloc_contiguous(66).unwrap();
+        assert_eq!(second.number(), 0x17b);
+        assert_eq!(allocator.free_frames(), 0);
+        assert_eq!(allocator.allocated_frames(), 130);
+        assert!(allocator.alloc_contiguous(1).is_none());
+    }
+
+    #[test]
+    fn alloc_contiguous_returns_first_fit_run_start() {
+        let regions = [region(0x10_0000, 0x10_0000, MemoryKind::Conventional)];
+        let mut allocator = BitmapFrameAllocator::new();
+        allocator.init(&regions).unwrap();
+        let start = allocator.alloc_contiguous(3).unwrap();
+        assert_eq!(start.number(), 0x100);
+        assert_eq!(allocator.alloc_contiguous(64).unwrap().number(), 0x103);
+        assert_eq!(allocator.free_frames(), 0x100 - 67);
+    }
+
+    #[test]
+    fn alloc_frame_hint_wraps_and_skips_reserved_pages() {
+        let regions = [
+            region(0, 0x20_0000, MemoryKind::Conventional),
+            region(0x100_0000, 0x1000, MemoryKind::Conventional),
+        ];
+        let mut allocator = BitmapFrameAllocator::new();
+        allocator.init(&regions).unwrap();
+        assert_eq!(allocator.free_frames(), 0x100 + 1);
+        // Pretend the rolling hint is in the high region; it should find the
+        // high frame first, then wrap to the reserved-adjacent low region.
+        allocator.hint = 0x1000;
+        let high = allocator.alloc_frame().unwrap();
+        assert_eq!(high.number(), 0x1000);
+        assert_eq!(allocator.hint, 0x1001);
+
+        let low = allocator.alloc_frame().unwrap();
+        assert_eq!(low.number(), RESERVED_LOW_PAGES as u64);
+        assert_eq!(allocator.hint, RESERVED_LOW_PAGES + 1);
     }
 }

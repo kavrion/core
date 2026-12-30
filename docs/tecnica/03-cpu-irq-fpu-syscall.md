@@ -175,7 +175,11 @@ con `unsafe` de framebuffer.
 `r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax,vector,error,rip,cs,rflags,rsp,ss`.
 Sus métodos `number()`, `args()`, `set_result()`, `user_rip()`, `user_rsp()`,
 `user_rflags()`, `is_user()` y `zeroed()` permiten al resto del kernel trabajar
-con él sin `unsafe`.
+con él sin `unsafe`. La fachada neutral `crate::arch` lo expone como
+`TaskFrame` junto con `USER_BASE`/`USER_LIMIT` y los helpers
+`read_frame`/`write_frame`/`read_frame_cs`/`reset_frame_for_exec`/
+`set_frame_result`/`set_kernel_rsp0`; los servicios usan esa fachada en lugar de
+`arch::x86_64`.
 
 Los stubs `isr0..isr31`, `isr32` e `isr128` empujan el código de error (real o
 cero) y el vector. `isr_common` guarda los GPR y, antes de llamar a Rust,

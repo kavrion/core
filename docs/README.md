@@ -15,7 +15,8 @@ La documentación se organiza en cuatro niveles: este portal (`README.md`), el
 `tecnica/04-...md`, `tecnica/05-kma-m0.md` y `tecnica/06-kma-m3.md`) y
 `estructura.md` (árbol, frontera de confianza y dónde añadir código). Los tests
 de host viven en `src/` (incluidos `src/user_space/tests.rs` y
-`src/kma/tests/`) y en `tests/architecture.rs` (5 tests de grafo/frontera ABI);
+`src/kma/tests/`) y en `tests/architecture.rs` (25 tests de grafo/frontera ABI
+y neutralización);
 los smokes de hardware viven en `repos/tests`.
 
 | Nivel | Documento | Rol |
@@ -105,7 +106,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 
 | Módulo | Archivo(s) | Responsabilidad | API pública | Tests |
 |---|---|---|---|---|
-| Fachada de arquitectura | [`../src/arch.rs`](../src/arch.rs) | `early_init`/`init`, entrada de syscall, hooks, timer, reloj monótono e interrupciones. | `early_init`, `init`, `init_syscall`, `set_syscall_handler`, `set_syscall_exit_hook`, `set_timer_hook`, `init_timer`, `wait_ticks`, `init_clock`, `monotonic_duration`, `monotonic_nanos` | 0 |
+| Fachada de arquitectura | [`../src/arch.rs`](../src/arch.rs) | `early_init`/`init`, entrada de syscall, hooks, timer, reloj monótono, interrupciones y fachada neutral (`TaskFrame`, `USER_BASE`/`USER_LIMIT`, helpers de frame/timer/TSS). | `early_init`, `init`, `init_syscall`, `set_syscall_handler`, `set_syscall_exit_hook`, `set_timer_hook`, `init_timer`, `wait_ticks`, `init_clock`, `monotonic_duration`, `monotonic_nanos`, `TaskFrame`, `USER_BASE`, `USER_LIMIT`, `read_frame`/`write_frame`/`read_frame_cs`/`reset_frame_for_exec`/`set_frame_result`, `set_kernel_rsp0` | 0 |
 | x86_64 base | [`../src/arch/x86_64/mod.rs`](../src/arch/x86_64/mod.rs), `gdt.rs`, `tss.rs`, `idt.rs` | GDT/TSS/IDT, selectores, `RSP0`, IST1 y orden de init. | `GdtTable`, `IdtTable`, `Tss`, `set_rsp0`, `set_ist1`, `init`, constantes de selectores | 15 (mod 2, GDT 5, TSS 3, IDT 5) |
 | Excepciones | [`../src/arch/x86_64/exceptions.rs`](../src/arch/x86_64/exceptions.rs) | Stubs 0..=31, frame de 22 `u64`, dispatcher y hook de page fault. | `InterruptFrame`, `exception_name`, `has_error_code`, `set_page_fault_hook` | 4 |
 | Syscall entry | [`../src/arch/x86_64/syscall.rs`](../src/arch/x86_64/syscall.rs) | `syscall`/`iretq`, `int 0x80` con hook neutral (`Int80Hook`, fallback `NotSupported.as_status()`), MSRs, área GS, pilas y helpers de frame. | `SyscallHandler`, `SyscallExitHook`, `Int80Hook`, `SyscallFrame`, `init`, `set_handler`, `set_exit_hook`, `set_int80_hook`, `clear_int80_hook`, `read_frame`, `write_frame`, `reset_frame_for_exec` | 18 |
@@ -129,7 +130,7 @@ El README raíz es un índice breve. El contenido que alojaba está en:
 | PE | [`../src/pe.rs`](../src/pe.rs) | Parser mínimo PE/COFF para mapear la imagen UEFI con permisos. | `PeHeaders`, `PeSection`, `PeError` | 3 |
 | KMA (M0-M3) | [`../src/kma/`](../src/kma/), [`../src/kma_image.rs`](../src/kma_image.rs), [`../src/kma/tests/`](../src/kma/tests/) | Cargador one-shot M0-M2 (firma Ed25519/keyring/revocación, exports/imports versionados, `kma_module`, `init`/`exit`, ventana W^X) y lifecycle M3: `KmaManager` con slots de 1 GiB en PML4 288, descarga con refcount/quiescencia/dependientes/generaciones, rollback de `init`/mapeo, teardown de page tables/frames, cuotas tipadas, `KmaStats`/`KmaEventLog`/`write_log` y fuzzing determinista de host. Cableado en `repos/services/src/kma.rs` (reexportado por `kernel`); SMP real y exposición por `/proc`/sysfs pendientes. | `KMA_IMAGE_BASE`, `KMA_SLOT_STRIDE`, `KMA_MAX_WINDOW_SLOTS`, `KMA_M0_MAGIC`, `KMA_M0_VERMAGIC`, `KmaContext`, `KmaModuleV1`, `KmaLoadError`, `KmaManagerError`, `KmaRun`, `KmaLoadReport`, `KmaUnloadReport`, `KmaKeyring`, `KmaRegistry`, `KmaQuotas`, `KmaQuotaError`, `KmaManager`, `KmaStats`, `KmaEvent`, `KmaEventLog`, `run`, `run_with_keyring`, `run_with_keyring_and_exports` | 41 |
 
-Total: **230 tests de host en `src/` + 5 tests de arquitectura** en
+Total: **231 tests de host en `src/` + 25 tests de arquitectura** en
 `repos/core/tests/architecture.rs`. Los conteos por fila de la tabla son del
 corte anterior (orientativos); el total vigente lo imprime
 `cargo test -p kernel-core --offline`. La tabla resume responsabilidades; el
@@ -162,9 +163,9 @@ detalle de firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
   dirección física cero. `write_user_bytes` es la variante con root explícito
   para rutas de finalización.
 - `protect_user_range` conserva la dirección física y el marcador
-  `SOFTWARE_SHARED`, valida W+X con `policy::WriteExecutePolicy` (el perfil
-  nativo usa `Strict` y el adaptador de compatibilidad puede relajar solo
-  hojas `USER`; el VMA de `kernel` limita el W+X a anónimo privado) y permite
+  `SOFTWARE_SHARED`, valida W+X con `policy::WriteExecutePolicy` (default
+  `Strict`; `AllowUser` solo lo instala `abi-linux/src/linux_entry.rs` y su
+  capa VMA limita el W+X a anónimo privado) y permite
   `PROT_NONE` reversible en la región alta. `unmap_user_range` libera frames privados, limpia las compartidas sin
   liberarlas y es idempotente.
 - `BitmapFrameAllocator` solo marca como libres las regiones `Conventional` al
@@ -192,10 +193,10 @@ detalle de firmas y contratos está en `tecnica/02-paging-frames-dma.md`,
 Ejemplo de uso de dos contratos del TCB:
 
 ```rust
-use kernel_core::arch::x86_64::exceptions::InterruptFrame;
+use kernel_core::arch::TaskFrame;
 use kernel_core::mem::PageFlags;
 
-let frame = InterruptFrame::zeroed();
+let frame = TaskFrame::zeroed();
 let [arg0, arg1, ..] = frame.args();
 assert!(!frame.is_user());
 assert_eq!((arg0, arg1), (0, 0));
@@ -216,8 +217,8 @@ ejecutar `hlt`, `cli`, `lgdt`, `lidt`, `wrmsr` ni `mov cr3`.
 
 | Tipo | Qué cubre | Comando |
 |---|---|---|
-| Host (230) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
-| Arquitectura (5) | Grafo de manifiestos sobre los 7 servicios (incluido `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con `kernel-core`, capas ABI sin dependencias hacia fuera, ausencia de `kernel-abi`/`abi-linux`/`abi-native` en los 7 servicios y de tokens `kernel_abi`/`abi_linux`/`abi_native` en sus fuentes; `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/`kernel-services`; la dep `abi-linux` de `kernel` es `optional = true`, `default` contiene `abi-native` y no `abi-linux`, y la feature `abi-linux` activa `dep:abi-linux`; manifiestos únicos y listados en el workspace. | `cargo test -p kernel-core --offline` (incluye `tests/architecture.rs`) |
+| Host (231) | Tipos, flags, page tables con mocks, address spaces y `SOFTWARE_SHARED`, frame allocator, DMA, MMIO (claims, acceso y mapeo), framebuffer, FPU, locks, tiempo, conversiones y calibración TSC pura, frame de interrupción, syscall entry, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 con mocks y fuzzing determinista de KMA. | `cargo test -p kernel-core --offline` |
+| Arquitectura (25) | Grafo de manifiestos sobre los 7 servicios (incluido `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con `kernel-core`, capas ABI sin dependencias hacia fuera, ausencia de `kernel-abi`/`abi-linux`/`abi-native` en los 7 servicios y de tokens `kernel_abi`/`abi_linux`/`abi_native` en sus fuentes; `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/`kernel-services`; la dep `abi-linux` de `kernel` es `optional = true`, `default` contiene `abi-native` y no `abi-linux`, y la feature `abi-linux` activa `dep:abi-linux`; manifiestos únicos y listados en el workspace. El guard escanea también `kernel-services`, elimina comentarios/`#[cfg(test)]`/archivos de test antes de comprobar tokens e imports reales, y fija los restos extraídos: default `Strict`, DRM master/auth, net wire/IFF, sysfs/devfs/uevent, ext4 `dev_t`, tmpfs `mode`, 9P, gfx input/DRM, firmware, HID, fixtures gateadas, FD flags/block ioctls, direcciones pendientes y empaquetado neutral de dispositivos. | `cargo test -p kernel-core --offline` (incluye `tests/architecture.rs`) |
 | Compilación bare-metal | Que el TCB compila para `x86_64-unknown-none`. | `cargo check -p kernel-core --target x86_64-unknown-none --offline` |
 | Lint | Ausencia de avisos en el TCB. | `cargo clippy -p kernel-core --target x86_64-unknown-none --offline -- -D warnings` |
 

@@ -26,13 +26,16 @@ pub mod kma;
 mod kma_image;
 pub mod mem;
 pub mod mmio;
+pub mod mmio_mapper;
 pub mod paging;
 pub mod pe;
+pub mod phys;
 pub mod policy;
 pub mod rand;
 pub mod sync;
 pub mod task;
 pub mod time;
+pub mod user_copy;
 pub mod user_space;
 
 pub use error::{KernelError, KernelResult};

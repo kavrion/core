@@ -28,10 +28,11 @@ Volver al [índice](../tecnica.md).
 
 - W^X decidido por `policy::WriteExecutePolicy`: `PageFlags::is_wx()` se
   comprueba en `map`, `map_huge`, rangos físicos y `protect_user_range`. El
-  perfil nativo instala `Strict` (rechaza todo W+X); el adaptador de
-  compatibilidad puede instalar `AllowUser` (solo hojas `USER`) y su capa VMA
-  limita el W+X a anónimo privado. La librería conserva `AllowUser` como
-  default hasta que el kernel instala la política del perfil.
+  default de librería es `Strict` (rechaza todo W+X); `AllowUser` solo lo instala
+  `abi-linux/src/linux_entry.rs` (relaja únicamente hojas `USER`) y su capa VMA
+  limita el W+X a anónimo privado. La fachada neutral `arch` expone `TaskFrame`,
+  `USER_BASE`/`USER_LIMIT` y helpers de frame/timer/TSS para que los servicios
+  no importen `arch::x86_64`.
 - `SOFTWARE_SHARED` es la única marca que impide liberar un frame de usuario;
   el dueño es el page cache del kernel y el pin se contabiliza fuera de este
   crate. `protect` no debe perder el bit 9.
@@ -59,21 +60,26 @@ Volver al [índice](../tecnica.md).
 
 ## 3. Testing
 
-- **230 tests de host en `src/` + 5 tests de arquitectura** en
+- **231 tests de host en `src/` + 25 tests de arquitectura** en
   `repos/core/tests/architecture.rs`: tipos, flags, page tables con mocks,
   frame allocator, DMA, ventanas MMIO, framebuffer, FPU, locks, tiempo, reloj
   monótono (conversiones de ciclos, saturación, frecuencia, wrap y muestras TSC
   puras), frame de interrupción, syscall entry, address spaces, ownership de
   páginas compartidas, cargador KMA M0-M2, lifecycle/cuotas/telemetría M3 y
   fuzzing determinista de KMA sin ejecutar instrucciones privilegiadas. Los
-  tests de arquitectura (5) verifican el grafo sobre los 7 servicios (incluido
-  `kernel-services`): `kavrion-abi` en core/fs/net, `kernel-drivers` solo con
+  tests de arquitectura (25) verifican el grafo sobre los 7 servicios y
+  `kernel-services`: `kavrion-abi` en core/fs/net, `kernel-drivers` solo con
   `kernel-core`, prohibición de `kernel-abi`/`abi-linux`/`abi-native` en los 7
   servicios, `abi-linux` solo depende de `kavrion-abi`/`kernel-core`/
   `kernel-services`, la dep `abi-linux` de `kernel` es `optional = true`,
   `default` contiene `abi-native` y no `abi-linux`, la feature `abi-linux`
   activa `dep:abi-linux`, y ausencia de tokens
-  `kernel_abi`/`abi_linux`/`abi_native` en fuentes de servicio. El reparto por
+  `kernel_abi`/`abi_linux`/`abi_native` en fuentes de producción; el guard
+  elimina comentarios, `#[cfg(test)]` y archivos de test antes de comprobar
+  tokens e imports reales, y cubre los restos extraídos (default `Strict`,
+  fachada `arch`, DRM master/auth, net wire/IFF, VFS, sysfs/devfs/uevent, ext4,
+  tmpfs, 9P, gfx, firmware, HID, fixtures, FD, direcciones pendientes y device
+  numbers). El reparto por
   módulo del corte anterior (orientativo) es: `user_space` 19, `paging` 21,
   `syscall` 18, `fb` 12, `mmio` 8, `kma` 41 y `time`/`clock`/`timer` 11 entre
   los tres. El fuzzing de KMA vive en
